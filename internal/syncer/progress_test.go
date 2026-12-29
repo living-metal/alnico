@@ -128,8 +128,20 @@ func TestExpiredCursorRequiresNewPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.PreviewRescan(ctx, q, p.ID); err == nil {
-		t.Fatal("accepted unknown run")
+	reads := 0
+	counted := func(ctx context.Context, q contract.Request, cursor string) (provider.Page, error) {
+		reads++
+		return src.Read(ctx, q, cursor)
+	}
+	e.Read = counted
+	if _, err = e.PreviewRescan(ctx, q, p.ID); err == nil || reads != 0 {
+		t.Fatal("accepted unknown run", reads)
+	}
+	if _, _, err = e.start(ctx, p, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.PreviewRescan(ctx, q, p.ID); err == nil || reads != 0 {
+		t.Fatal("accepted open run", reads)
 	}
 	e.Read = func(ctx context.Context, q contract.Request, cursor string) (provider.Page, error) {
 		if cursor != "" {
@@ -142,7 +154,7 @@ func TestExpiredCursorRequiresNewPreview(t *testing.T) {
 		t.Fatal(expired, err)
 	}
 	e = newClient(t, e)
-	e.Read = src.Read
+	e.Read = counted
 	if r, err := e.Apply(ctx, p, "", p.ID); !errors.Is(err, provider.ErrCursor) || !reflect.DeepEqual(r, expired) {
 		t.Fatal(r, err)
 	}
@@ -155,6 +167,17 @@ func TestExpiredCursorRequiresNewPreview(t *testing.T) {
 	narrow.Start.Time = narrow.Start.Add(time.Hour)
 	if _, err = e.PreviewRescan(ctx, narrow, p.ID); err == nil {
 		t.Fatal("accepted omitted gap")
+	}
+	foreign := newClient(t, e)
+	foreign.Inventory = nil
+	foreign.DB.Scope.Account = "other"
+	other := q
+	other.Scope = foreign.DB.Scope
+	if _, err = foreign.PreviewRescan(ctx, other, p.ID); err == nil {
+		t.Fatal("accepted run from another scope")
+	}
+	if reads != 0 {
+		t.Fatal("rejected rescan read the provider", reads)
 	}
 	wider := q
 	wider.Start.Time = wider.Start.Add(-time.Hour)

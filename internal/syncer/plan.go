@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +19,10 @@ import (
 )
 
 const MaxPlan = 4 << 20
+const (
+	planLegacy  = "plan/1" // Repeats the scope, kind and source on every webhook.
+	planVersion = "plan/2"
+)
 const profile = "synthetic-refunds/1"
 
 var ErrStale = errors.New("stale plan: preview again")
@@ -46,8 +52,35 @@ type Summary struct {
 	From              contract.Instant    `json:"available_from"`
 	AsOf              contract.Instant    `json:"as_of"`
 	Actions           []recovery.Decision `json:"actions"`
-	Webhooks          []inventory.Row     `json:"webhooks,omitempty"`
+	Webhooks          []inventory.Row     `json:"webhooks,omitempty"` // plan/1 only
+	Receipts          []Receipt           `json:"webhook_receipts,omitempty"`
 	Digest            string              `json:"digest"`
+}
+
+// Receipt keeps the inventory webhook fields that the plan does not already
+// fix. The index admits only refund webhooks in the reviewed scope.
+type Receipt struct {
+	ID            string `json:"record_id"`
+	Amount        *int64 `json:"amount_minor"`
+	Currency      string `json:"currency"`
+	EventID       string `json:"provider_event_id"`
+	ObservationID string `json:"observation_id,omitempty"`
+}
+
+func (r Receipt) row(s contract.Scope) inventory.Row {
+	return inventory.Row{
+		Record: contract.Record{Scope: s, Kind: "refund", ID: r.ID, Amount: r.Amount, Currency: r.Currency},
+		Source: "webhook", EventID: r.EventID, ObservationID: r.ObservationID,
+	}
+}
+
+// webhooks restores the full inventory rows from either plan version.
+func (s Summary) webhooks(scope contract.Scope) []inventory.Row {
+	rows := slices.Clone(s.Webhooks)
+	for _, r := range s.Receipts {
+		rows = append(rows, r.row(scope))
+	}
+	return rows
 }
 
 func normalized(q contract.Request) contract.Request {
@@ -70,7 +103,7 @@ func (e Engine) fingerprint() string {
 func (p Plan) digest() string { p.Digest = ""; return contract.Digest(p) }
 
 func (e Engine) Check(p Plan, approved string) error {
-	if p.ID == "" || p.Version != "plan/1" || p.Connector != profile || len(p.Pages) == 0 || p.Checkpoint < 0 ||
+	if p.ID == "" || (p.Version != planVersion && p.Version != planLegacy) || p.Connector != profile || len(p.Pages) == 0 || p.Checkpoint < 0 ||
 		p.Query.Scope != e.DB.Scope || p.Query.Validate() != nil || p.Inventory != e.fingerprint() ||
 		approved == "" || approved != p.Digest || approved != p.digest() {
 		return ErrStale
@@ -78,14 +111,21 @@ func (e Engine) Check(p Plan, approved string) error {
 	return nil
 }
 
-func summarize(page provider.Page, idx recovery.Index, inv *inventory.RefundIndex) Summary {
+func summarize(version string, page provider.Page, idx recovery.Index, inv *inventory.RefundIndex) Summary {
 	s := Summary{VisibilityPending: page.VisibilityPending, From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
 	seen := map[string]bool{}
 	for _, r := range page.Records {
 		s.Actions = append(s.Actions, idx.Decide(inv, r.Record, r.RevisionKey(), r.ProviderRevision))
 		seen[r.ID] = true
 	}
-	s.Webhooks = inv.Webhooks(seen)
+	rows := inv.Webhooks(seen)
+	if version == planLegacy {
+		s.Webhooks = rows
+	} else {
+		for _, r := range rows {
+			s.Receipts = append(s.Receipts, Receipt{r.ID, r.Amount, r.Currency, r.EventID, r.ObservationID})
+		}
+	}
 	// Bind continuation without persisting the cursor in the review file.
 	s.Digest = s.digest(page.Next)
 	return s
@@ -116,29 +156,22 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 	if q.Start.IsZero() || q.Start.Year() < 0 || q.End.Year() > 9999 {
 		return Plan{}, errors.New("invalid UTC window")
 	}
+	if previous != "" {
+		if err := e.checkRescan(ctx, q, previous); err != nil {
+			return Plan{}, err
+		}
+	}
 	pages, ids, err := e.readPages(ctx, q)
 	if err != nil {
 		return Plan{}, err
 	}
-	p := Plan{RescanOf: previous, ID: rand.Text(), Version: "plan/1", Connector: profile, Query: q, Inventory: e.fingerprint()}
+	p := Plan{RescanOf: previous, ID: rand.Text(), Version: planVersion, Connector: profile, Query: q, Inventory: e.fingerprint()}
 	if e.Inventory != nil {
 		coverage := e.Inventory.Coverage
 		p.InventoryCoverage = &coverage
 	}
 	var idx recovery.Index
 	err = e.DB.Within(ctx, true, func(tx pgx.Tx) error {
-		if previous != "" {
-			var old Plan
-			if err := tx.QueryRow(ctx, "select plan from alnico.runs where id=$1 and cursor_expired", previous).Scan(&old); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return errors.New("expected an expired run in this scope")
-				}
-				return err
-			}
-			if old.Query.Scope != q.Scope || old.Query.Resource != q.Resource || old.Query.TimeField != q.TimeField || q.Start.After(old.Query.Start.Time) || q.End.Before(old.Query.End.Time) {
-				return errors.New("rescan must include the entire expired window")
-			}
-		}
 		var err error
 		p.Checkpoint, err = store.Revision(ctx, tx, queryKey(q))
 		if err != nil {
@@ -154,7 +187,7 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 	var actions []recovery.Decision
 	size := 0
 	for _, page := range pages {
-		summary := summarize(page, idx, inv)
+		summary := summarize(p.Version, page, idx, inv)
 		b, err := json.Marshal(summary)
 		if err != nil {
 			return Plan{}, err
@@ -171,17 +204,44 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 	p.Unconfirmed = recovery.Unconfirmed(e.Inventory, actions)
 	p.Digest = p.digest()
 	b, err := json.Marshal(p)
-	if err != nil || len(b)+1 > MaxPlan {
+	if err != nil {
+		return Plan{}, err
+	}
+	if len(b)+1 > MaxPlan {
+		if n := len(p.Unconfirmed); n > 0 {
+			// A narrower window alone only makes this list longer.
+			return Plan{}, fmt.Errorf("plan too large: %d inventory refunds not returned by the provider. Limit the inventory to the request window. If it still fails, narrow both", n)
+		}
 		return Plan{}, errors.New("plan too large: narrow the window")
 	}
 	return p, nil
 }
 
+// Runs never leave the expired state and their plans are immutable, so this
+// check stays valid while the provider is read outside a transaction.
+func (e Engine) checkRescan(ctx context.Context, q contract.Request, previous string) error {
+	var old Plan
+	err := e.DB.Within(ctx, true, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "select plan from alnico.runs where id=$1 and cursor_expired", previous).Scan(&old)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("expected an expired run in this scope")
+	}
+	if err != nil {
+		return err
+	}
+	if old.Query.Scope != q.Scope || old.Query.Resource != q.Resource || old.Query.TimeField != q.TimeField || q.Start.After(old.Query.Start.Time) || q.End.Before(old.Query.End.Time) {
+		return errors.New("rescan must include the entire expired window")
+	}
+	return nil
+}
+
 // Fetch before opening the database snapshot. Each action necessarily
-// includes its ID and a 64-byte revision, even on a repeated page.
+// includes its ID and a 64-byte revision, even on a repeated page. The
+// returned lookup IDs are distinct.
 func (e Engine) readPages(ctx context.Context, q contract.Request) ([]provider.Page, []string, error) {
 	cursor := ""
-	visited := map[string]bool{}
+	visited, seen := map[string]bool{}, map[string]bool{}
 	var pages []provider.Page
 	var ids []string
 	minSize := 0
@@ -205,7 +265,10 @@ func (e Engine) readPages(ctx context.Context, q contract.Request) ([]provider.P
 			if minSize > MaxPlan {
 				return nil, nil, errors.New("plan too large: narrow the window")
 			}
-			ids = append(ids, r.ID)
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				ids = append(ids, r.ID)
+			}
 		}
 		pages = append(pages, page)
 		cursor = page.Next

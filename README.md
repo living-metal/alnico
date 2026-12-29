@@ -50,17 +50,18 @@ Review the JSON on stdout. Save its `digest` and `plan_id` independently as `DIG
 - Check `inventory_coverage` in the plan and report before interpreting an absence. Inventory counts refer to distinct refund IDs in the supplied file comparison. An incomplete or out-of-window inventory cannot establish a lost webhook. Provider `coverage` is separate. Before the snapshot becomes visible, readable intervals remain unknown.
 - Exit 0 means provider traversal and coverage are complete with no unresolved conflicts. Exit 3 preserves a partial result or conflict for review. Exit 2 indicates invalid input or an operation that could not proceed. Diagnostics go to stderr. Use the run ID to check committed progress after a lost response.
 - If a reviewed page changes, stop and preview again. Earlier pages remain committed. Use fresh paths for plans and exports. A complete export directory has a manifest with SHA-256 digests for the report and observations. Check its `partial` flag before using it.
-- These formats are provisional. Requests and plans are limited to 4 MiB each. A plan can cover up to 1,000 pages. Inventory files can be up to 64 MiB. Use a narrower window if a limit is exceeded.
+- These formats are provisional. Requests and plans are limited to 4 MiB each. A plan can cover up to 1,000 pages. Inventory files can be up to 64 MiB. Use a narrower window if a page or plan limit is exceeded.
+- A plan also lists every inventory refund that the provider did not return. If the error counts these refunds, limit the inventory file to the request window. A narrower window alone makes that list longer.
 
 ## Recover from a failed page
 
 The synthetic HTTP reader allows three attempts per page, five seconds per attempt and 12 seconds overall. It honors `Retry-After` within that budget and limits responses to 1 MiB. The CLI reads the local snapshot directly.
 
 - When `commit_unknown` is true, follow `next_step`. If the connection drops while creating the run, reconnect and repeat `--apply` with the same plan and approval digest. This works whether the run exists or creation rolled back. If a page commit is uncertain, reconnect and resume with the original plan. Alnico checks the stored page results and continues from the first uncommitted page. A finished run returns the same report.
-- New previews use UTC window bounds. Equivalent offsets share a checkpoint. Resume older plans with the original file to keep their existing checkpoint.
-- Preview and export may wait for a safe database snapshot while other operators write. Alnico retries a write transaction up to nine times when PostgreSQL confirms a serialization failure or deadlock. If a competing writer changes the checkpoint or a reviewed action, preview again. Check the committed pages before approving a replacement.
+- New previews use UTC window bounds. Equivalent offsets share a checkpoint. Resume older plans with the original file to keep their existing checkpoint. New plans use format `plan/2`, which stores webhook evidence compactly under `webhook_receipts`. Approved `plan/1` files still apply, resume and export.
+- Preview and export may wait for a safe database snapshot while other operators write. Alnico retries a write transaction up to 40 times, with short random waits, when PostgreSQL confirms a serialization failure or deadlock. Unrelated tenants can cause these. If the command still reports `database busy`, repeat it with the same plan. It never retries an uncertain commit. If a competing writer changes the checkpoint or a reviewed action, preview again. Check the committed pages before approving a replacement.
 - If the selected snapshot is too short for the saved page, check the directory and clock. Resume with the original source. This leaves the run open.
-- If the provider confirms an expired continuation, the old run stays partial. Use a new request that covers the entire previous window. Widen the bounds to include any additional lookback you need. Keep the same scope and review the new plan before applying it.
+- If the provider confirms an expired continuation, the old run stays partial. Use a new request that covers the entire previous window. Widen the bounds to include any additional lookback you need. Keep the same scope and review the new plan before applying it. Alnico rejects an invalid rescan before it reads the provider.
 
 ```sh
 "$alnico" sync --provider-dir "$fixtures/provider" --preview --rescan-of "$RUN_ID" --request wider-request.json \

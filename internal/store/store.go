@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,10 @@ type DB struct {
 	Conn  *pgx.Conn
 	Scope contract.Scope
 }
+
+// Serializable reads lock whole index pages, so unrelated tenants can abort
+// each other. Allow many short retries before giving up.
+const maxRetries = 40
 
 // Within retries only writes that PostgreSQL explicitly rolled back. The
 // callback may run again and must keep all effects inside the transaction.
@@ -58,13 +63,14 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 		if readOnly || !errors.As(err, &pg) || (pg.Code != "40001" && pg.Code != "40P01") {
 			return err
 		}
-		if attempt == 9 {
+		if attempt == maxRetries {
 			return errors.New("database busy: retry with the same approval")
 		}
+		// Random waits keep competing writers from colliding in step again.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Millisecond << min(attempt, 6)):
+		case <-time.After(rand.N(time.Millisecond << min(attempt, 8))): // #nosec G404 -- backoff jitter
 		}
 	}
 }

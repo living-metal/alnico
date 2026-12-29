@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,5 +64,36 @@ func TestUnsafePagination(t *testing.T) {
 				t.Fatal(out, err)
 			}
 		})
+	}
+}
+
+func TestDistinctLookupIDs(t *testing.T) {
+	e, q, src := setup(t)
+	src.Limit = 2
+	a := src.Records[0]
+	b := a
+	b.ID = "second"
+	changed := a
+	changed.Status = "changed"
+	src.Records = []provider.Refund{a, b, a, b, changed}
+	pages, ids, err := e.readPages(t.Context(), q)
+	if err != nil || len(pages) != 3 || !slices.Equal(ids, []string{a.ID, b.ID}) {
+		t.Fatal(pages, ids, err)
+	}
+	p, _ := scan(t.Context(), t, e, q)
+	var got []string
+	for _, page := range p.Pages {
+		for _, d := range page.Actions {
+			got = append(got, d.ID+" "+d.Write)
+		}
+	}
+	if !slices.Equal(got, []string{a.ID + " import", "second import", a.ID + " repeat", "second repeat", a.ID + " conflict"}) {
+		t.Fatal(got)
+	}
+	// Repeated records still count toward the plan limit.
+	a.ID = strings.Repeat("x", 1<<20)
+	src.Records = []provider.Refund{a, a, a, a, a}
+	if _, _, err = e.readPages(t.Context(), q); err == nil || !strings.Contains(err.Error(), "plan too large") {
+		t.Fatal(err)
 	}
 }

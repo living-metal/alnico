@@ -50,20 +50,28 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 		} else {
 			out.Report = p.report(count)
 		}
-		// Resolve the exact revisions once, including conflicts. The materialized
-		// set keeps PostgreSQL from scanning account history for every page.
-		rows, err := tx.Query(ctx, `with wanted as materialized (
-			select distinct p.scope, d->>'record_id' as record_id, r.revision
-			from alnico.pages p
-			cross join lateral jsonb_array_elements(p.result->'actions') d
-			cross join lateral jsonb_array_elements_text(
-				jsonb_build_array(d->>'revision') || coalesce(d->'conflicting_revisions','[]'::jsonb)
-			) r(revision)
-			where p.run_id=$1
-		)
-		select o.payload from wanted w
-		left join alnico.observations o using (scope, record_id, revision)
-		order by w.record_id, w.revision`, id)
+		// progress has matched these pages to the committed ones. Look up their
+		// exact revisions, including conflicts, instead of scanning history.
+		var ids, revisions []string
+		seen := map[[2]string]bool{}
+		for _, page := range p.Pages[:count] {
+			for _, d := range page.Actions {
+				for _, rev := range append([]string{d.Revision}, d.Conflicting...) {
+					if key := [2]string{d.ID, rev}; !seen[key] {
+						seen[key] = true
+						ids, revisions = append(ids, d.ID), append(revisions, rev)
+					}
+				}
+			}
+		}
+		// LIMIT keeps one unique-index lookup per revision at any export size.
+		rows, err := tx.Query(ctx, `select o.payload
+			from unnest($1::text[], $2::text[]) w(record_id, revision)
+			left join lateral (
+				select payload from alnico.observations
+				where record_id = w.record_id and revision = w.revision limit 1
+			) o on true
+			order by w.record_id, w.revision`, ids, revisions)
 		if err != nil {
 			return err
 		}

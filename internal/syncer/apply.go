@@ -61,7 +61,7 @@ func (p Plan) report(n int) Report {
 	seen := map[string]bool{}
 	conflicts, webhooks := map[string]bool{}, map[string]bool{}
 	for _, page := range p.Pages[:n] {
-		for _, row := range page.Webhooks {
+		for _, row := range page.webhooks(p.Query.Scope) {
 			key := contract.Digest(row)
 			if !webhooks[key] {
 				r.Webhooks = append(r.Webhooks, row)
@@ -218,7 +218,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			if err != nil {
 				return err
 			}
-			got := summarize(page, idx, inv)
+			got := summarize(p.Version, page, idx, inv)
 			if contract.Digest(got) != contract.Digest(want) {
 				return ErrStale
 			}
