@@ -1,0 +1,17 @@
+{
+  "connector": "stripe-refunds/1@2025-03-31.basil",
+  "api_version": "2025-03-31.basil",
+  "origin": "https://api.stripe.com",
+  "reads": ["GET /v1/account", "GET /v1/refunds"],
+  "scope": "One direct Stripe test account, verified against /v1/account. Test secret or restricted key only. No Connect overrides.",
+  "time": "created_at in whole Unix seconds, created[gte] inclusive, created[lt] exclusive",
+  "pagination": "Newest first, limit 100. On has_more use the last refund ID for starting_after. Ties keep provider order.",
+  "errors": {
+    "408,429,500,502,503,504,transport": "retry within budget, honor Retry-After, then stop at the last checkpoint",
+    "401,403": "check test credentials and read permissions",
+    "redirect,other_http": "stop without following or returning the response",
+    "invalid_page": "fail closed, check source and preview again"
+  },
+  "limits": "Three attempts per GET, 5 seconds per attempt, 12 seconds total per GET, 1 MiB per response. USD charge-backed refunds only. No proof of completeness, intermediate statuses, payout or webhook delivery.",
+  "verified": "offline synthetic HTTP fixtures only"
+}
