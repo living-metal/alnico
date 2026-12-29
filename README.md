@@ -6,7 +6,7 @@
 
 A refund appears in provider history but has no webhook receipt. Preview the gap, import the observation and keep the API source attached.
 
-> Status: planning. See [BRIEF.md](BRIEF.md) for goals, MVP scope and open questions.
+> The CLI scaffold is available. Read the [product brief](BRIEF.md) and [implementation plan through v1.0.0](docs/implementation.md).
 
 A [Living Metal](https://livingmetal.dev) project.
 
