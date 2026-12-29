@@ -210,3 +210,67 @@ func TestRetryRollbackAndPageFilter(t *testing.T) {
 		t.Fatal(attempts, err)
 	}
 }
+
+func TestConcurrentStart(t *testing.T) {
+	a, q, _ := setup(t)
+	b := newClient(t, a)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	p, err := a.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the first insert uncommitted while the second client starts.
+	ready, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 2)
+	go func() {
+		_, err := a.apply(ctx, p, p.Digest, "", func(point string) {
+			if point == "created" {
+				select {
+				case ready <- struct{}{}:
+				case <-ctx.Done():
+				}
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		})
+		done <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal("first writer stopped", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() {
+		_, err := b.Apply(ctx, p, p.Digest, "")
+		done <- err
+	}()
+	observer := newClient(t, a)
+	for {
+		var waiting bool
+		if err := observer.DB.Conn.QueryRow(ctx, "select cardinality(pg_blocking_pids($1)) > 0", b.DB.Conn.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	success := false
+	for range 2 {
+		if err := <-done; err == nil {
+			success = true
+		} else if !errors.Is(err, ErrStale) {
+			t.Error(err)
+		}
+	}
+	out, err := a.Export(ctx, p.ID)
+	if !success || err != nil || out.Report.Imports != 1 || len(out.Observations) != 1 || out.Report.Checkpoint != 15 {
+		t.Fatal(out, err)
+	}
+}

@@ -24,14 +24,16 @@ const usage = "Usage: alnico [help|version|sync|export]"
 var errUsage = errors.New("invalid command or flags")
 var errPartial = errors.New("partial: inspect coverage and conflicts")
 
-func input(path string) ([]byte, error) {
+const maxInventory = 64 << 20
+
+func input(path string, limit int) ([]byte, error) {
 	f, err := os.Open(path) // #nosec G304 -- explicit local operator file
 	if err != nil {
 		return nil, errors.New("cannot open input file")
 	}
 	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, syncer.MaxPlan+1))
-	if err != nil || len(b) > syncer.MaxPlan {
+	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil || len(b) > limit {
 		return nil, errors.New("unreadable or oversized input")
 	}
 	return b, nil
@@ -87,7 +89,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 		if *request == "" || *planOut == "" || *apply != "" || *resume != "" || *planPath != "" || *digest != "" {
 			return errUsage
 		}
-		b, err := input(*request)
+		b, err := input(*request, syncer.MaxPlan)
 		if err != nil {
 			return err
 		}
@@ -106,7 +108,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 		default:
 			return errUsage
 		}
-		b, err := input(*planPath)
+		b, err := input(*planPath, syncer.MaxPlan)
 		if err != nil {
 			return err
 		}
@@ -120,7 +122,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var inv *inventory.File
 	if *inventoryPath != "" {
-		raw, err := input(*inventoryPath)
+		raw, err := input(*inventoryPath, maxInventory)
 		if err != nil {
 			return err
 		}

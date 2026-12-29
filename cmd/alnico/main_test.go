@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -46,5 +47,33 @@ func TestRequireProvider(t *testing.T) {
 		if code := run([]string{"sync", mode}, &out, &diag); code != 2 || !strings.Contains(diag.String(), "--provider-dir required") || out.Len() != 0 {
 			t.Fatal(code, diag.String())
 		}
+	}
+}
+
+func TestLargeInventoryInput(t *testing.T) {
+	t.Setenv("ALNICO_SCOPE", `{"tenant_id":"tenant_demo","environment":"test","provider":"synthetic","account_id":"demo"}`)
+	t.Setenv("ALNICO_DATABASE_URL", "")
+	const fixture = "../../testdata/payout-17/"
+	data, err := os.ReadFile(fixture + "inventory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	path := dir + "/inventory.json"
+	if err = root.WriteFile("inventory.json", append(data, bytes.Repeat([]byte(" "), 4<<20)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--preview", "--provider-dir", fixture + "provider", "--request", fixture + "request.json", "--plan-out", "unused", "--inventory", path}
+	if err = syncCommand(t.Context(), args, &bytes.Buffer{}); err == nil || err.Error() != "ALNICO_DATABASE_URL required" {
+		t.Fatal("large inventory rejected before connecting", err)
+	}
+	args[4] = path
+	if err = syncCommand(t.Context(), args, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "oversized") {
+		t.Fatal(err)
 	}
 }

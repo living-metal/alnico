@@ -52,3 +52,25 @@ func TestInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRefundIndex(t *testing.T) {
+	f := File{}
+	for _, id := range []string{"b", "a", "b", "api", "sale"} {
+		row := Row{Record: contract.Record{ID: id, Kind: "refund"}, Source: "webhook"}
+		if id == "api" {
+			row.Source = "provider_api"
+		}
+		if id == "sale" {
+			row.Kind = "sale"
+		}
+		f.Rows = append(f.Rows, row)
+	}
+	idx := f.Refunds()
+	hooks := idx.Webhooks(map[string]bool{"a": true, "b": true, "api": true, "sale": true})
+	if len(hooks) != 3 || hooks[0].ID != "b" || hooks[1].ID != "a" || hooks[2].ID != "b" {
+		t.Fatal(hooks)
+	}
+	if idx.Status(f.Rows[3].Record) != "present" || idx.Status(contract.Record{ID: "sale", Kind: "refund"}) != "absent" {
+		t.Fatal("incorrect inventory match")
+	}
+}

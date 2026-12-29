@@ -50,7 +50,17 @@ type Summary struct {
 	Digest            string              `json:"digest"`
 }
 
-func queryKey(q contract.Request) string { return profile + "/" + contract.Digest(q) }
+func normalized(q contract.Request) contract.Request {
+	q.Start.Time, q.End.Time = q.Start.UTC(), q.End.UTC()
+	return q
+}
+
+func queryKey(q contract.Request) string { return profile + "/" + contract.Digest(normalized(q)) }
+
+// New plans store UTC bounds. Previously approved plans must keep advancing
+// their original offset-specific checkpoint, including after a restart.
+func (p Plan) checkpointKey() string { return profile + "/" + contract.Digest(p.Query) }
+
 func (e Engine) fingerprint() string {
 	if e.Inventory == nil {
 		return "omitted"
@@ -68,20 +78,14 @@ func (e Engine) Check(p Plan, approved string) error {
 	return nil
 }
 
-func (e Engine) summarize(page provider.Page, idx recovery.Index) Summary {
+func summarize(page provider.Page, idx recovery.Index, inv *inventory.RefundIndex) Summary {
 	s := Summary{VisibilityPending: page.VisibilityPending, From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
 	seen := map[string]bool{}
 	for _, r := range page.Records {
-		s.Actions = append(s.Actions, idx.Decide(e.Inventory, r.Record, r.RevisionKey(), r.ProviderRevision))
+		s.Actions = append(s.Actions, idx.Decide(inv, r.Record, r.RevisionKey(), r.ProviderRevision))
 		seen[r.ID] = true
 	}
-	if e.Inventory != nil {
-		for _, row := range e.Inventory.Rows {
-			if row.Source == "webhook" && row.Kind == "refund" && row.Scope == e.DB.Scope && seen[row.ID] {
-				s.Webhooks = append(s.Webhooks, row)
-			}
-		}
-	}
+	s.Webhooks = inv.Webhooks(seen)
 	// Bind continuation without persisting the cursor in the review file.
 	s.Digest = s.digest(page.Next)
 	return s
@@ -108,13 +112,21 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 	if q.Scope != e.DB.Scope || (e.Inventory != nil && e.Inventory.Scope != q.Scope) {
 		return Plan{}, errors.New("scope mismatch")
 	}
+	q = normalized(q)
+	if q.Start.IsZero() || q.Start.Year() < 0 || q.End.Year() > 9999 {
+		return Plan{}, errors.New("invalid UTC window")
+	}
+	pages, ids, err := e.readPages(ctx, q)
+	if err != nil {
+		return Plan{}, err
+	}
 	p := Plan{RescanOf: previous, ID: rand.Text(), Version: "plan/1", Connector: profile, Query: q, Inventory: e.fingerprint()}
 	if e.Inventory != nil {
 		coverage := e.Inventory.Coverage
 		p.InventoryCoverage = &coverage
 	}
 	var idx recovery.Index
-	err := e.DB.Within(ctx, true, func(tx pgx.Tx) error {
+	err = e.DB.Within(ctx, true, func(tx pgx.Tx) error {
 		if previous != "" {
 			var old Plan
 			if err := tx.QueryRow(ctx, "select plan from alnico.runs where id=$1 and cursor_expired", previous).Scan(&old); err != nil {
@@ -132,32 +144,17 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 		if err != nil {
 			return err
 		}
-		idx, err = store.Index(ctx, tx, nil)
+		idx, err = store.Index(ctx, tx, ids)
 		return err
 	})
 	if err != nil {
 		return Plan{}, err
 	}
-	cursor := ""
-	visited := map[string]bool{}
+	inv := e.Inventory.Refunds()
 	var actions []recovery.Decision
 	size := 0
-	for {
-		if visited[cursor] || len(visited) >= 1000 {
-			return Plan{}, errors.New("cyclic or excessive pagination: check source and narrow the window")
-		}
-		visited[cursor] = true
-		page, err := e.Read(ctx, q, cursor)
-		if err != nil {
-			return Plan{}, err
-		}
-		if err = page.Validate(q); err != nil {
-			return Plan{}, err
-		}
-		if len(p.Pages) > 0 && (page.VisibilityPending != p.Pages[0].VisibilityPending || !page.From.Equal(p.Pages[0].From.Time) || !page.AsOf.Equal(p.Pages[0].AsOf.Time)) {
-			return Plan{}, ErrStale
-		}
-		summary := e.summarize(page, idx)
+	for _, page := range pages {
+		summary := summarize(page, idx, inv)
 		b, err := json.Marshal(summary)
 		if err != nil {
 			return Plan{}, err
@@ -168,12 +165,9 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 		}
 		actions = append(actions, summary.Actions...)
 		p.Pages = append(p.Pages, summary)
-		cursor = page.Next
-		if cursor == "" {
-			p.Coverage = recovery.Coverage(q.Window, page.From, page.AsOf, !page.VisibilityPending)
-			break
-		}
 	}
+	first := pages[0]
+	p.Coverage = recovery.Coverage(q.Window, first.From, first.AsOf, !first.VisibilityPending)
 	p.Unconfirmed = recovery.Unconfirmed(e.Inventory, actions)
 	p.Digest = p.digest()
 	b, err := json.Marshal(p)
@@ -181,4 +175,42 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 		return Plan{}, errors.New("plan too large: narrow the window")
 	}
 	return p, nil
+}
+
+// Fetch before opening the database snapshot. Each action necessarily
+// includes its ID and a 64-byte revision, even on a repeated page.
+func (e Engine) readPages(ctx context.Context, q contract.Request) ([]provider.Page, []string, error) {
+	cursor := ""
+	visited := map[string]bool{}
+	var pages []provider.Page
+	var ids []string
+	minSize := 0
+	for {
+		if visited[cursor] || len(visited) >= 1000 {
+			return nil, nil, errors.New("cyclic or excessive pagination: check source and narrow the window")
+		}
+		visited[cursor] = true
+		page, err := e.Read(ctx, q, cursor)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err = page.Validate(q); err != nil {
+			return nil, nil, err
+		}
+		if len(pages) > 0 && (page.VisibilityPending != pages[0].VisibilityPending || !page.From.Equal(pages[0].From.Time) || !page.AsOf.Equal(pages[0].AsOf.Time)) {
+			return nil, nil, ErrStale
+		}
+		for _, r := range page.Records {
+			minSize += len(r.ID) + 64
+			if minSize > MaxPlan {
+				return nil, nil, errors.New("plan too large: narrow the window")
+			}
+			ids = append(ids, r.ID)
+		}
+		pages = append(pages, page)
+		cursor = page.Next
+		if cursor == "" {
+			return pages, ids, nil
+		}
+	}
 }

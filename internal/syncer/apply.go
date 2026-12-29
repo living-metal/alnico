@@ -117,7 +117,7 @@ func (e Engine) start(ctx context.Context, p Plan, resume bool, hook func(string
 		var expired bool
 		err := tx.QueryRow(ctx, "select digest,cursor_expired from alnico.runs where id=$1", p.ID).Scan(&digest, &expired)
 		if errors.Is(err, pgx.ErrNoRows) && !resume {
-			rev, err := store.Revision(ctx, tx, queryKey(p.Query))
+			rev, err := store.Revision(ctx, tx, p.checkpointKey())
 			if err != nil {
 				return err
 			}
@@ -125,6 +125,10 @@ func (e Engine) start(ctx context.Context, p Plan, resume bool, hook func(string
 				return ErrStale
 			}
 			_, err = tx.Exec(ctx, "insert into alnico.runs(id,digest,plan) values($1,$2,$3)", p.ID, p.Digest, p)
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == "23505" {
+				return ErrStale
+			}
 			if err == nil && hook != nil {
 				hook("created")
 			}
@@ -172,6 +176,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 		}
 		return Report{}, err
 	}
+	inv := e.Inventory.Refunds()
 	for n < len(p.Pages) {
 		page, err := e.Read(ctx, p.Query, cursor)
 		if errors.Is(err, provider.ErrSnapshot) {
@@ -196,7 +201,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			return p.staleReport(n), ErrStale
 		}
 		// Never expand reviewed coverage as the source clock advances.
-		page.AsOf = want.AsOf
+		page.AsOf, page.From = want.AsOf, want.From
 		ids := make([]string, len(page.Records))
 		for i, r := range page.Records {
 			ids[i] = r.ID
@@ -213,24 +218,27 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			if err != nil {
 				return err
 			}
-			got := e.summarize(page, idx)
+			got := summarize(page, idx, inv)
 			if contract.Digest(got) != contract.Digest(want) {
 				return ErrStale
 			}
 			if hook != nil {
 				hook("validated")
 			}
-			if err = store.Advance(ctx, tx, queryKey(p.Query), p.Checkpoint+int64(n)); err != nil {
+			if err = store.Advance(ctx, tx, p.checkpointKey(), p.Checkpoint+int64(n)); err != nil {
 				return err
 			}
+			var batch pgx.Batch
 			for i, d := range got.Actions {
 				if d.Write == "repeat" {
 					continue
 				}
 				obs := Observation{Version: "observation/1", Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: page.AsOf, Revision: d.Revision, Action: d.Write}
-				_, err = tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload)
+				batch.Queue(`insert into alnico.observations(id,record_id,revision,action,payload)
  values($1,$2,$3,$4,$5)`, obs.ID, d.ID, d.Revision, d.Write, obs)
-				if err != nil {
+			}
+			if batch.Len() > 0 {
+				if err = tx.SendBatch(ctx, &batch).Close(); err != nil {
 					return err
 				}
 			}

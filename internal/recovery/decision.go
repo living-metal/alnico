@@ -27,17 +27,8 @@ type Version struct {
 // distinct from conflicting evidence so a repeat cannot silently resolve it.
 type Index map[string]map[string]Version
 
-func (idx Index) Decide(f *inventory.File, r contract.Record, rev string, order int64) Decision {
-	d := Decision{ID: r.ID, Revision: rev, Inventory: "initial", Write: "import"}
-	if f != nil {
-		d.Inventory = "absent"
-		for _, row := range f.Rows {
-			if row.Scope == r.Scope && row.Kind == r.Kind && row.ID == r.ID {
-				d.Inventory = "present"
-				break
-			}
-		}
-	}
+func (idx Index) Decide(f *inventory.RefundIndex, r contract.Record, rev string, order int64) Decision {
+	d := Decision{ID: r.ID, Revision: rev, Inventory: f.Status(r), Write: "import"}
 	versions := idx[r.ID]
 	if versions == nil {
 		versions = map[string]Version{}

@@ -120,3 +120,30 @@ func TestApprovalAndDrift(t *testing.T) {
 		t.Fatal(r, err)
 	}
 }
+
+func TestBatchRollback(t *testing.T) {
+	e, q, src := setup(t)
+	ctx := t.Context()
+	other := src.Records[0]
+	other.ID = "second"
+	// JSON can encode a NUL, but PostgreSQL jsonb rejects it in the
+	// second payload after the first INSERT has already succeeded.
+	other.Status = "invalid\x00status"
+	src.Records = append(src.Records, other)
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Apply(ctx, p, p.Digest, ""); err == nil || r.Pages != 0 {
+		t.Fatal(r, err)
+	}
+	out, err := e.Export(ctx, p.ID)
+	if err != nil || out.Report.Pages != 0 || len(out.Observations) != 0 {
+		t.Fatal(out, err)
+	}
+	src.Records = src.Records[:1]
+	next, err := e.Preview(ctx, q)
+	if err != nil || next.Checkpoint != 14 || next.Pages[0].Actions[0].Write != "import" {
+		t.Fatal(next, err)
+	}
+}

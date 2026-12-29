@@ -34,8 +34,8 @@ func TestDecisions(t *testing.T) {
 		t.Fatal(d)
 	}
 	idx = Index{}
-	first := idx.Decide(f, row, "a", 0)
-	repeat := idx.Decide(f, row, "a", 0)
+	first := idx.Decide(f.Refunds(), row, "a", 0)
+	repeat := idx.Decide(f.Refunds(), row, "a", 0)
 	if first.Write != "import" || repeat.Write != "repeat" || repeat.Inventory != "absent" {
 		t.Fatal(first, repeat)
 	}
@@ -43,15 +43,15 @@ func TestDecisions(t *testing.T) {
 	if !reflect.DeepEqual(first, repeat) {
 		t.Fatal("only write decision may change")
 	}
-	if idx.Decide(f, row, "b", 0).Write != "conflict" {
+	if idx.Decide(f.Refunds(), row, "b", 0).Write != "conflict" {
 		t.Fatal("ambiguous revision")
 	}
 	f.Rows = append(f.Rows, inventory.Row{Record: row})
-	if d := (Index{}).Decide(f, row, "a", 0); d.Write != "import" || d.Inventory != "present" {
+	if d := (Index{}).Decide(f.Refunds(), row, "a", 0); d.Write != "import" || d.Inventory != "present" {
 		t.Fatal(d)
 	}
 	row.ID = "other"
-	if d := idx.Decide(f, row, "a", 0); d.Inventory != "absent" || d.Write != "import" {
+	if d := idx.Decide(f.Refunds(), row, "a", 0); d.Inventory != "absent" || d.Write != "import" {
 		t.Fatal(d)
 	}
 	if ids := Unconfirmed(f, []Decision{{ID: "other"}}); len(ids) != 1 || ids[0] != "rf_018" {

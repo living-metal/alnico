@@ -50,11 +50,20 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 		} else {
 			out.Report = p.report(count)
 		}
-		rows, err := tx.Query(ctx, `select distinct on (o.record_id,o.revision) o.payload
- from alnico.pages as p
- cross join lateral jsonb_array_elements(p.result->'actions') as d
- join alnico.observations as o on o.scope=p.scope and o.record_id=d->>'record_id' and (o.revision=d->>'revision' or (d->'conflicting_revisions') ? o.revision)
- where p.run_id=$1 order by o.record_id,o.revision`, id)
+		// Resolve the exact revisions once, including conflicts. The materialized
+		// set keeps PostgreSQL from scanning account history for every page.
+		rows, err := tx.Query(ctx, `with wanted as materialized (
+			select distinct p.scope, d->>'record_id' as record_id, r.revision
+			from alnico.pages p
+			cross join lateral jsonb_array_elements(p.result->'actions') d
+			cross join lateral jsonb_array_elements_text(
+				jsonb_build_array(d->>'revision') || coalesce(d->'conflicting_revisions','[]'::jsonb)
+			) r(revision)
+			where p.run_id=$1
+		)
+		select o.payload from wanted w
+		left join alnico.observations o using (scope, record_id, revision)
+		order by w.record_id, w.revision`, id)
 		if err != nil {
 			return err
 		}

@@ -86,16 +86,6 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 		p.From = s.DenyUntil
 	}
 	p.VisibilityPending = p.AsOf.Before(s.VisibleAt.Time)
-	if !p.VisibilityPending {
-		for _, r := range s.Records {
-			if r.Scope != q.Scope || r.Occurred.IsZero() {
-				return Page{}, errors.New("invalid snapshot scope or time")
-			}
-			if q.Contains(r.Occurred) && !r.Occurred.Before(p.From.Time) {
-				p.Records = append(p.Records, r)
-			}
-		}
-	}
 	start := 0
 	if cursor != "" {
 		if p.VisibilityPending {
@@ -105,19 +95,32 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 		if err != nil || cursor != "page-"+strconv.Itoa(n) || n <= 0 {
 			return Page{}, ErrCursor
 		}
-		// A valid continuation that no longer fits this snapshot can be
-		// caused by selecting another folder. Never expire the durable run.
-		if n >= len(p.Records) {
-			return Page{}, ErrSnapshot
-		}
 		start = n
 	}
-	end := len(p.Records)
-	if end-start > s.Limit {
-		end = start + s.Limit
+	// Keep only the requested page in memory. Still check scope and time
+	// across the snapshot before reporting coverage.
+	matched := 0
+	if !p.VisibilityPending {
+		for _, r := range s.Records {
+			if r.Scope != q.Scope || r.Occurred.IsZero() {
+				return Page{}, errors.New("invalid snapshot scope or time")
+			}
+			if !q.Contains(r.Occurred) || r.Occurred.Before(p.From.Time) {
+				continue
+			}
+			if matched >= start && len(p.Records) < s.Limit {
+				p.Records = append(p.Records, r)
+			}
+			matched++
+		}
+	}
+	// A shorter snapshot must not expire the durable run.
+	if start > 0 && start >= matched {
+		return Page{}, ErrSnapshot
+	}
+	if end := start + len(p.Records); end < matched {
 		p.Next = "page-" + strconv.Itoa(end)
 	}
-	p.Records = p.Records[start:end]
 	if err := p.Validate(q); err != nil {
 		return Page{}, err
 	}

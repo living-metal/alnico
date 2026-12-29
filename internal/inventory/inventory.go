@@ -4,6 +4,7 @@ package inventory
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/living-metal/alnico/internal/contract"
@@ -79,4 +80,55 @@ func Parse(data []byte, s contract.Scope) (*File, error) {
 		}
 	}
 	return &f, nil
+}
+
+// RefundIndex belongs to one validated inventory. Keep source row positions
+// so reviewed webhook evidence stays in file order even on reordered pages.
+type RefundIndex struct {
+	file *File
+	byID map[string][]int
+}
+
+func (f *File) Refunds() *RefundIndex {
+	if f == nil {
+		return nil
+	}
+	idx := &RefundIndex{file: f, byID: make(map[string][]int)}
+	for i, row := range f.Rows {
+		if row.Kind != "refund" || row.Scope != f.Scope {
+			continue
+		}
+		positions := idx.byID[row.ID]
+		if row.Source == "webhook" {
+			positions = append(positions, i)
+		}
+		idx.byID[row.ID] = positions
+	}
+	return idx
+}
+
+func (idx *RefundIndex) Status(r contract.Record) string {
+	if idx == nil {
+		return "initial"
+	}
+	if _, ok := idx.byID[r.ID]; ok && r.Kind == "refund" && r.Scope == idx.file.Scope {
+		return "present"
+	}
+	return "absent"
+}
+
+func (idx *RefundIndex) Webhooks(ids map[string]bool) []Row {
+	if idx == nil {
+		return nil
+	}
+	var positions []int
+	for id := range ids {
+		positions = append(positions, idx.byID[id]...)
+	}
+	slices.Sort(positions)
+	var rows []Row
+	for _, i := range positions {
+		rows = append(rows, idx.file.Rows[i])
+	}
+	return rows
 }

@@ -29,6 +29,7 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 	opts := pgx.TxOptions{IsoLevel: pgx.Serializable}
 	if readOnly {
 		opts.AccessMode = pgx.ReadOnly
+		opts.DeferrableMode = pgx.Deferrable
 	}
 	run := func(tx pgx.Tx) error {
 		b, err := json.Marshal(d.Scope)
@@ -68,18 +69,12 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 	}
 }
 
-// A nil filter loads a preview snapshot. Apply only needs the current page.
+// Index loads only records referenced by this scan or page.
 func Index(ctx context.Context, tx pgx.Tx, ids []string) (recovery.Index, error) {
 	const query = `select record_id,revision,action,coalesce((payload->>'provider_revision')::bigint,0),
     case when right(payload->>'occurred_at',1) <> 'Z' then payload end
-    from alnico.observations`
-	var rows pgx.Rows
-	var err error
-	if ids == nil {
-		rows, err = tx.Query(ctx, query)
-	} else {
-		rows, err = tx.Query(ctx, query+" where record_id = any($1)", ids)
-	}
+    from alnico.observations where record_id = any($1)`
+	rows, err := tx.Query(ctx, query, ids)
 	if err != nil {
 		return nil, err
 	}
