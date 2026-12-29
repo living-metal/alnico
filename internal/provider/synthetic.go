@@ -89,7 +89,7 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 	if cursor != "" {
 		n, err := strconv.Atoi(strings.TrimPrefix(cursor, "page-"))
 		if err != nil || cursor != "page-"+strconv.Itoa(n) || n <= 0 || n >= len(p.Records) {
-			return Page{}, errors.New("invalid cursor")
+			return Page{}, ErrCursor
 		}
 		start = n
 	}
@@ -118,6 +118,10 @@ func (s *Synthetic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.Read(r.Context(), q, r.URL.Query().Get("cursor"))
 	if err != nil {
+		if errors.Is(err, ErrCursor) {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
 		w.WriteHeader(422)
 		return
 	}
@@ -127,7 +131,13 @@ func (s *Synthetic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // HTTP connects to a local synthetic server. Credentials and redirects are unsupported.
 func HTTP(origin string) Reader {
-	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return httpReader(origin, 5*time.Second, 12*time.Second)
+}
+
+var ErrCursor = errors.New("invalid or expired cursor: preview a new window with overlap")
+
+func httpReader(origin string, timeout, budget time.Duration) Reader {
+	client := http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return func(ctx context.Context, q contract.Request, cursor string) (Page, error) {
 		u, err := url.Parse(origin)
 		if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil || u.Path != "" {
@@ -139,27 +149,66 @@ func HTTP(origin string) Reader {
 		}
 		u.Path = "/refunds"
 		u.RawQuery = url.Values{"query": {string(raw)}, "cursor": {cursor}}.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return Page{}, errors.New("invalid provider request")
+		ctx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		for attempt := range 3 {
+			page, delay, err := fetch(ctx, &client, u.String(), q)
+			if err == nil || delay < 0 || attempt == 2 || delay >= time.Until(deadline) {
+				return page, err
+			}
+			select {
+			case <-ctx.Done():
+				return Page{}, ctx.Err()
+			case <-time.After(delay):
+			}
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return Page{}, errors.New("provider unavailable")
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != 200 {
-			return Page{}, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
-		}
-		const limit = 1 << 20
-		b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		var p Page
-		if err != nil || len(b) > limit || contract.Decode(b, &p) != nil {
-			return Page{}, errors.New("malformed provider response")
-		}
-		if err = p.Validate(q); err != nil {
-			return Page{}, err
-		}
-		return p, nil
+		return Page{}, errUnavailable
 	}
+}
+
+var errUnavailable = errors.New("provider unavailable: retry from the safe checkpoint")
+
+// A negative delay marks a permanent failure. Never forward a transport
+// error to the operator: the request URL contains the opaque cursor.
+func fetch(ctx context.Context, client *http.Client, endpoint string, q contract.Request) (Page, time.Duration, error) {
+	const backoff = 100 * time.Millisecond
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return Page{}, -1, errors.New("invalid provider request")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return Page{}, backoff, errUnavailable
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusGone:
+		return Page{}, -1, ErrCursor
+	case 408, 429, 500, 502, 503, 504:
+		delay := backoff
+		if hint := resp.Header.Get("Retry-After"); hint != "" {
+			if seconds, err := strconv.ParseUint(hint, 10, 32); err == nil {
+				delay = time.Duration(seconds) * time.Second
+			} else if when, err := http.ParseTime(hint); err == nil {
+				delay = max(0, time.Until(when))
+			} else {
+				delay = -1
+			}
+		}
+		return Page{}, delay, fmt.Errorf("HTTP %d: %w", resp.StatusCode, errUnavailable)
+	default:
+		return Page{}, -1, fmt.Errorf("provider returned HTTP %d: check request and preview again", resp.StatusCode)
+	}
+	const limit = 1 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return Page{}, backoff, errUnavailable
+	}
+	var p Page
+	if len(b) > limit || contract.Decode(b, &p) != nil || p.Validate(q) != nil {
+		return Page{}, -1, errors.New("invalid provider page: check source and preview again")
+	}
+	return p, 0, nil
 }

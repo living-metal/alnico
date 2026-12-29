@@ -114,7 +114,7 @@ func (e Engine) Preview(ctx context.Context, q contract.Request) (Plan, error) {
 	size := 0
 	for {
 		if visited[cursor] || len(visited) >= 1000 {
-			return Plan{}, errors.New("cyclic or excessive pagination")
+			return Plan{}, errors.New("cyclic or excessive pagination: check source and narrow the window")
 		}
 		visited[cursor] = true
 		page, err := e.Read(ctx, q, cursor)
