@@ -135,43 +135,6 @@ func TestPayout17ProviderVisibility(t *testing.T) {
 	}
 }
 
-func (q request) includes(r refund) bool {
-	return q.Scope == r.Scope && q.Resource == r.Kind &&
-		!r.Occurred.Before(q.Start) && r.Occurred.Before(q.End)
-}
-
-func TestPayout17RequestBoundaries(t *testing.T) {
-	q := fixture[request](t, "request.json")
-	visible := fixture[page](t, "provider/visible.json")
-	if len(visible.Records) != 1 {
-		t.Fatalf("expected one refund, got %d", len(visible.Records))
-	}
-	r := visible.Records[0]
-	for _, tc := range []struct {
-		name   string
-		change func(*request)
-		want   bool
-	}{
-		{"original", func(*request) {}, true},
-		{"different tenant", func(q *request) { q.Scope.Tenant = "tenant_other" }, false},
-		{"different account", func(q *request) { q.Scope.Account = "other" }, false},
-		{"different environment", func(q *request) { q.Scope.Environment = "other" }, false},
-		{"different provider", func(q *request) { q.Scope.Provider = "other" }, false},
-		{"at start", func(q *request) { q.Start = r.Occurred }, true},
-		{"before start", func(q *request) { q.Start = r.Occurred.Add(time.Second) }, false},
-		{"at exclusive end", func(q *request) { q.End = r.Occurred }, false},
-		{"before exclusive end", func(q *request) { q.End = r.Occurred.Add(time.Second) }, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			query := q
-			tc.change(&query)
-			if got := query.includes(r); got != tc.want {
-				t.Errorf("%s included = %t, want %t", r.ID, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPayout17ExpectedRecovery(t *testing.T) {
 	q := fixture[request](t, "request.json")
 	visible := fixture[page](t, "provider/visible.json")

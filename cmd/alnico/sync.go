@@ -184,17 +184,8 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	if _, err = fmt.Fprintln(out, string(data)); err != nil {
 		return err
 	}
-	for _, page := range p.Pages {
-		for _, action := range page.Actions {
-			if len(action.Conflicting) > 0 || action.Write == "conflict" {
-				return errPartial
-			}
-		}
-	}
-	for _, interval := range p.Coverage {
-		if interval.Status != "covered" {
-			return errPartial
-		}
+	if p.Partial() {
+		return errPartial
 	}
 	return nil
 }

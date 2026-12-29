@@ -121,3 +121,29 @@ func TestReadOnlyPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestVisibilityAndInventoryCoverage(t *testing.T) {
+	e, q, src := setup(t)
+	ctx := t.Context()
+	q.End.Time = q.End.Add(-24 * time.Hour)
+	e.Inventory.Coverage.Start.Time = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	e.Inventory.Coverage.End.Time = time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	now := src.VisibleAt.Add(-time.Second)
+	src.Now = func() time.Time { return now }
+	p, out := scan(ctx, t, e, q)
+	if !p.Partial() || !out.Report.Partial() || out.Report.Imports != 0 || len(p.Coverage) != 1 || p.Coverage[0].Status != "unknown" || out.Report.Coverage[0].Status != "unknown" {
+		t.Fatal(p, out)
+	}
+	now = src.VisibleAt.Time
+	visible, after := scan(ctx, t, e, q)
+	if visible.Partial() || after.Report.Partial() || after.Report.Imports != 1 || after.Report.Inventory["absent"] != 1 {
+		t.Fatal(visible, after)
+	}
+	if visible.InventoryCoverage == nil || after.Report.InventoryCoverage == nil || *visible.InventoryCoverage != e.Inventory.Coverage || *after.Report.InventoryCoverage != e.Inventory.Coverage {
+		t.Fatal(visible, after)
+	}
+	old, err := e.Export(ctx, p.ID)
+	if err != nil || old.Report.Coverage[0].Status != "unknown" {
+		t.Fatal(old, err)
+	}
+}

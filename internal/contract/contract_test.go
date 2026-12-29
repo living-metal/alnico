@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRequest(t *testing.T) {
@@ -15,7 +16,9 @@ func TestRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !q.Contains(q.Start) || q.Contains(q.End) {
+	beforeStart := Instant{Time: q.Start.Add(-time.Nanosecond)}
+	beforeEnd := Instant{Time: q.End.Add(-time.Nanosecond)}
+	if q.Contains(beforeStart) || !q.Contains(q.Start) || !q.Contains(beforeEnd) || q.Contains(q.End) {
 		t.Fatal("expected [start,end)")
 	}
 	for _, tc := range [][2]string{{"tenant_demo", " "},

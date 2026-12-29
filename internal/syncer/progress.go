@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/living-metal/alnico/internal/contract"
 )
 
 var ErrUncertain = errors.New("commit outcome unknown: reconnect and resume with the original plan to verify progress")
@@ -34,7 +36,7 @@ func progress(ctx context.Context, tx pgx.Tx, p Plan) (int, string, error) {
 		if err := rows.Scan(&ordinal, &cursor, &result); err != nil {
 			return 0, "", err
 		}
-		if ordinal != n+1 || n >= len(p.Pages) || hash(result) != hash(p.Pages[n]) || result.digest(cursor) != result.Digest || (cursor == "") != (ordinal == len(p.Pages)) {
+		if ordinal != n+1 || n >= len(p.Pages) || contract.Digest(result) != contract.Digest(p.Pages[n]) || result.digest(cursor) != result.Digest || (cursor == "") != (ordinal == len(p.Pages)) {
 			return 0, "", errors.New("invalid committed page: stop and check run evidence")
 		}
 		n++

@@ -15,16 +15,17 @@ type Row struct {
 	EventID       string `json:"provider_event_id,omitempty"`
 	ObservationID string `json:"observation_id,omitempty"`
 }
+type Coverage struct {
+	contract.Window
+	Resource string `json:"resource"`
+	Status   string `json:"status"`
+}
 type File struct {
 	Version  string           `json:"schema_version"`
 	Scope    contract.Scope   `json:"scope"`
 	Captured contract.Instant `json:"captured_at"`
-	Coverage struct {
-		contract.Window
-		Resource string `json:"resource"`
-		Status   string `json:"status"`
-	} `json:"coverage"`
-	Rows []Row `json:"rows"`
+	Coverage Coverage         `json:"coverage"`
+	Rows     []Row            `json:"rows"`
 }
 
 func Parse(data []byte, s contract.Scope) (*File, error) {

@@ -108,7 +108,7 @@ func TestUnknownCommit(t *testing.T) {
 				o := &baseline.Observations[i]
 				o.Scope = q.Scope
 				o.ID = final.Observations[i].ID
-				o.Revision = hash(o.Refund)
+				o.Revision = o.RevisionKey()
 			}
 			if !reflect.DeepEqual(final, baseline) {
 				t.Fatal(final, baseline)

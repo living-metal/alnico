@@ -64,7 +64,7 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 			if err := rows.Scan(&o); err != nil {
 				return err
 			}
-			if o.Scope != e.DB.Scope || hash(o.Refund) != o.Revision {
+			if o.Scope != e.DB.Scope || (o.RevisionKey() != o.Revision && contract.Digest(o.Refund) != o.Revision) {
 				return errors.New("invalid stored observation")
 			}
 			out.Observations = append(out.Observations, o)

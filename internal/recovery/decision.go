@@ -2,7 +2,6 @@
 package recovery
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/living-metal/alnico/internal/contract"
@@ -19,6 +18,7 @@ type Decision struct {
 }
 
 type Version struct {
+	Stored   string
 	Order    int64
 	Conflict bool
 }
@@ -53,7 +53,8 @@ func (idx Index) Decide(f *inventory.File, r contract.Record, rev string, order 
 		reused = reused || (key != rev && prior.Order == order)
 		highest = max(highest, prior.Order)
 	}
-	if _, found := versions[rev]; found {
+	if prior, found := versions[rev]; found {
+		d.Revision = prior.Stored
 		d.Write = "repeat"
 	} else {
 		if len(versions) > 0 {
@@ -68,12 +69,15 @@ func (idx Index) Decide(f *inventory.File, r contract.Record, rev string, order 
 				d.Relation = "newer"
 			}
 		}
-		versions[rev] = Version{Order: order, Conflict: d.Write == "conflict"}
+		versions[rev] = Version{Stored: rev, Order: order, Conflict: d.Write == "conflict"}
 	}
 	// Bind the exact evidence to the page, even if a later scan only sees
 	// the original value. Future changes must not rewrite this export.
 	if unresolved || d.Write == "conflict" {
-		d.Conflicting = slices.Sorted(maps.Keys(versions))
+		for _, v := range versions {
+			d.Conflicting = append(d.Conflicting, v.Stored)
+		}
+		slices.Sort(d.Conflicting)
 	}
 	return d
 }

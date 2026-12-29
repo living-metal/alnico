@@ -4,10 +4,9 @@ package syncer
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
+
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,42 +29,36 @@ type Engine struct {
 }
 
 type Plan struct {
-	RescanOf    string              `json:"rescan_of,omitempty"`
-	ID          string              `json:"plan_id"`
-	Version     string              `json:"version"`
-	Connector   string              `json:"connector"`
-	Query       contract.Request    `json:"query"`
-	Inventory   string              `json:"inventory"`
-	Checkpoint  int64               `json:"checkpoint"`
-	Pages       []Summary           `json:"pages"`
-	Coverage    []recovery.Interval `json:"coverage"`
-	Unconfirmed []string            `json:"unconfirmed"`
-	Digest      string              `json:"digest"`
+	InventoryCoverage *inventory.Coverage `json:"inventory_coverage,omitempty"`
+	RescanOf          string              `json:"rescan_of,omitempty"`
+	ID                string              `json:"plan_id"`
+	Version           string              `json:"version"`
+	Connector         string              `json:"connector"`
+	Query             contract.Request    `json:"query"`
+	Inventory         string              `json:"inventory"`
+	Checkpoint        int64               `json:"checkpoint"`
+	Pages             []Summary           `json:"pages"`
+	Coverage          []recovery.Interval `json:"coverage"`
+	Unconfirmed       []string            `json:"unconfirmed"`
+	Digest            string              `json:"digest"`
 }
 type Summary struct {
-	From     contract.Instant    `json:"available_from"`
-	AsOf     contract.Instant    `json:"as_of"`
-	Actions  []recovery.Decision `json:"actions"`
-	Webhooks []inventory.Row     `json:"webhooks,omitempty"`
-	Digest   string              `json:"digest"`
+	VisibilityPending bool                `json:"visibility_pending,omitempty"`
+	From              contract.Instant    `json:"available_from"`
+	AsOf              contract.Instant    `json:"as_of"`
+	Actions           []recovery.Decision `json:"actions"`
+	Webhooks          []inventory.Row     `json:"webhooks,omitempty"`
+	Digest            string              `json:"digest"`
 }
 
-// All inputs are validated JSON values with deterministic struct encodings.
-func hash(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(b))
-}
-func queryKey(q contract.Request) string { return profile + "/" + hash(q) }
+func queryKey(q contract.Request) string { return profile + "/" + contract.Digest(q) }
 func (e Engine) fingerprint() string {
 	if e.Inventory == nil {
 		return "omitted"
 	}
-	return hash(e.Inventory)
+	return contract.Digest(e.Inventory)
 }
-func (p Plan) digest() string { p.Digest = ""; return hash(p) }
+func (p Plan) digest() string { p.Digest = ""; return contract.Digest(p) }
 
 func (e Engine) Check(p Plan, approved string) error {
 	if p.ID == "" || p.Version != "plan/1" || p.Connector != profile || len(p.Pages) == 0 || p.Checkpoint < 0 ||
@@ -77,10 +70,10 @@ func (e Engine) Check(p Plan, approved string) error {
 }
 
 func (e Engine) summarize(page provider.Page, idx recovery.Index) Summary {
-	s := Summary{From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
+	s := Summary{VisibilityPending: page.VisibilityPending, From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
 	seen := map[string]bool{}
 	for _, r := range page.Records {
-		s.Actions = append(s.Actions, idx.Decide(e.Inventory, r.Record, hash(r), r.ProviderRevision))
+		s.Actions = append(s.Actions, idx.Decide(e.Inventory, r.Record, r.RevisionKey(), r.ProviderRevision))
 		seen[r.ID] = true
 	}
 	if e.Inventory != nil {
@@ -97,7 +90,7 @@ func (e Engine) summarize(page provider.Page, idx recovery.Index) Summary {
 
 func (s Summary) digest(cursor string) string {
 	s.Digest = ""
-	return hash(struct {
+	return contract.Digest(struct {
 		Summary Summary
 		Next    string
 	}{s, cursor})
@@ -117,6 +110,10 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 		return Plan{}, errors.New("scope mismatch")
 	}
 	p := Plan{RescanOf: previous, ID: rand.Text(), Version: "plan/1", Connector: profile, Query: q, Inventory: e.fingerprint()}
+	if e.Inventory != nil {
+		coverage := e.Inventory.Coverage
+		p.InventoryCoverage = &coverage
+	}
 	var idx recovery.Index
 	err := e.DB.Within(ctx, true, func(tx pgx.Tx) error {
 		if previous != "" {
@@ -158,7 +155,7 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 		if err = page.Validate(q); err != nil {
 			return Plan{}, err
 		}
-		if len(p.Pages) > 0 && (!page.From.Equal(p.Pages[0].From.Time) || !page.AsOf.Equal(p.Pages[0].AsOf.Time)) {
+		if len(p.Pages) > 0 && (page.VisibilityPending != p.Pages[0].VisibilityPending || !page.From.Equal(p.Pages[0].From.Time) || !page.AsOf.Equal(p.Pages[0].AsOf.Time)) {
 			return Plan{}, ErrStale
 		}
 		summary := e.summarize(page, idx)
@@ -174,7 +171,7 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 		p.Pages = append(p.Pages, summary)
 		cursor = page.Next
 		if cursor == "" {
-			p.Coverage = recovery.Coverage(q.Window, page.From, page.AsOf, true)
+			p.Coverage = recovery.Coverage(q.Window, page.From, page.AsOf, !page.VisibilityPending)
 			break
 		}
 	}

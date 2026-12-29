@@ -33,12 +33,12 @@ func TestSynthetic(t *testing.T) {
 	defer server.Close()
 	read := HTTP(server.URL)
 	p, err := read(t.Context(), q, "")
-	if err != nil || len(p.Records) != 0 {
+	if err != nil || !p.VisibilityPending || len(p.Records) != 0 {
 		t.Fatal(p, err)
 	}
 	now = now.Add(time.Second)
 	p, err = read(t.Context(), q, "")
-	if err != nil || len(p.Records) != 1 || p.Next == "" || !p.From.Equal(src.DenyUntil.Time) || q.End.Sub(p.AsOf.Time) != 15*time.Hour {
+	if err != nil || p.VisibilityPending || len(p.Records) != 1 || p.Next == "" || !p.From.Equal(src.DenyUntil.Time) || q.End.Sub(p.AsOf.Time) != 15*time.Hour {
 		t.Fatal(p, err)
 	}
 	p, err = read(t.Context(), q, p.Next)
@@ -51,11 +51,13 @@ func TestSynthetic(t *testing.T) {
 		t.Fatal(p, err)
 	}
 	src.Limit = 5
-	src.Records[1].Scope.Account = "other"
-	if p, err = read(t.Context(), q, ""); err == nil || len(p.Records) != 0 {
-		t.Fatal("accepted wrong account")
+	for _, field := range []*string{&src.Records[1].Scope.Tenant, &src.Records[1].Scope.Account, &src.Records[1].Scope.Environment, &src.Records[1].Scope.Provider} {
+		*field = "other"
+		if p, err = read(t.Context(), q, ""); err == nil || len(p.Records) != 0 {
+			t.Fatal("accepted wrong scope")
+		}
+		src.Records[1].Scope = q.Scope
 	}
-	src.Records[1].Scope = q.Scope
 	src.Records[1].Amount = nil
 	if p, err = read(t.Context(), q, ""); err == nil || len(p.Records) != 0 {
 		t.Fatal("accepted malformed page")

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/provider"
 	"github.com/living-metal/alnico/internal/recovery"
 )
 
@@ -69,7 +70,9 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 
 // A nil filter loads a preview snapshot. Apply only needs the current page.
 func Index(ctx context.Context, tx pgx.Tx, ids []string) (recovery.Index, error) {
-	const query = `select record_id,revision,action,coalesce((payload->>'provider_revision')::bigint,0) from alnico.observations`
+	const query = `select record_id,revision,action,coalesce((payload->>'provider_revision')::bigint,0),
+    case when right(payload->>'occurred_at',1) <> 'Z' then payload end
+    from alnico.observations`
 	var rows pgx.Rows
 	var err error
 	if ids == nil {
@@ -85,13 +88,26 @@ func Index(ctx context.Context, tx pgx.Tx, ids []string) (recovery.Index, error)
 	for rows.Next() {
 		var id, rev, action string
 		var order int64
-		if err := rows.Scan(&id, &rev, &action, &order); err != nil {
+		var offset *provider.Refund
+		if err := rows.Scan(&id, &rev, &action, &order, &offset); err != nil {
 			return nil, err
 		}
 		if idx[id] == nil {
 			idx[id] = map[string]recovery.Version{}
 		}
-		idx[id][rev] = recovery.Version{Order: order, Conflict: action == "conflict"}
+		// Pre-UTC fingerprints may differ for the same instant. Keep the
+		// original key for joins against immutable page and observation rows.
+		key := rev
+		if offset != nil {
+			key = offset.RevisionKey()
+		}
+		if prior, ok := idx[id][key]; ok {
+			// Prefer the original import to a later offset-only conflict.
+			if !prior.Conflict || (action == "conflict" && prior.Stored <= rev) {
+				continue
+			}
+		}
+		idx[id][key] = recovery.Version{Order: order, Conflict: action == "conflict", Stored: rev}
 	}
 	return idx, rows.Err()
 }

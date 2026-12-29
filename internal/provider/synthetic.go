@@ -24,11 +24,19 @@ type Refund struct {
 	SaleID           string           `json:"sale_id"`
 	Occurred         contract.Instant `json:"occurred_at"`
 }
+
+// RevisionKey compares instants in UTC. The observation retains the source offset.
+func (r Refund) RevisionKey() string {
+	r.Occurred.Time = r.Occurred.UTC()
+	return contract.Digest(r)
+}
+
 type Page struct {
-	From    contract.Instant `json:"available_from"`
-	AsOf    contract.Instant `json:"as_of"`
-	Records []Refund         `json:"records"`
-	Next    string           `json:"next_cursor"`
+	VisibilityPending bool             `json:"visibility_pending,omitempty"`
+	From              contract.Instant `json:"available_from"`
+	AsOf              contract.Instant `json:"as_of"`
+	Records           []Refund         `json:"records"`
+	Next              string           `json:"next_cursor"`
 }
 type Reader func(context.Context, contract.Request, string) (Page, error)
 
@@ -77,7 +85,8 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 	if s.DenyUntil.After(p.From.Time) {
 		p.From = s.DenyUntil
 	}
-	if !p.AsOf.Before(s.VisibleAt.Time) {
+	p.VisibilityPending = p.AsOf.Before(s.VisibleAt.Time)
+	if !p.VisibilityPending {
 		for _, r := range s.Records {
 			if r.Scope != q.Scope || r.Occurred.IsZero() {
 				return Page{}, errors.New("invalid snapshot scope or time")
@@ -89,7 +98,7 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 	}
 	start := 0
 	if cursor != "" {
-		if p.AsOf.Before(s.VisibleAt.Time) {
+		if p.VisibilityPending {
 			return Page{}, errors.New("source visibility decreased: verify the clock and preview again")
 		}
 		n, err := strconv.Atoi(strings.TrimPrefix(cursor, "page-"))

@@ -50,7 +50,7 @@ func TestLateWebhookAndReorderedOverlap(t *testing.T) {
 	other.ID = "rf_other"
 	src.Records = []provider.Refund{original, other, original}
 	first, out := scan(t.Context(), t, e, q)
-	if out.Report.Imports != 2 || out.Report.Repeats != 1 || len(out.Observations) != 2 {
+	if out.Report.Inventory["absent"] != 2 || out.Report.Imports != 2 || out.Report.Repeats != 1 || len(out.Observations) != 2 {
 		t.Fatal(out)
 	}
 	src.Now = func() time.Time { return q.End.Time }
@@ -59,7 +59,7 @@ func TestLateWebhookAndReorderedOverlap(t *testing.T) {
 	src.Records = []provider.Refund{other, original, late, original}
 	e.Inventory.Rows = append(e.Inventory.Rows, inventory.Row{Record: original.Record, Source: "webhook", EventID: "late-event", ObservationID: "receipt-1"})
 	_, again := scan(t.Context(), t, e, q)
-	if again.Report.Imports != 1 || again.Report.Repeats != 3 || len(again.Observations) != 3 || again.Report.Inventory["present"] != 2 || len(again.Report.Webhooks) != 1 || again.Report.Webhooks[0].EventID != "late-event" {
+	if again.Report.Imports != 1 || again.Report.Repeats != 3 || len(again.Observations) != 3 || again.Report.Inventory["present"] != 1 || again.Report.Inventory["absent"] != 2 || len(again.Report.Webhooks) != 1 || again.Report.Webhooks[0].EventID != "late-event" {
 		t.Fatal(again)
 	}
 	if !reflect.DeepEqual(out.Observations[0], again.Observations[0]) || again.Observations[0].EventID != nil || again.Observations[0].Record.ID != "rf_018" {
@@ -114,6 +114,46 @@ func TestRevisionOrderAndConflictHistory(t *testing.T) {
 		old, err := e.Export(t.Context(), first.ID)
 		if err != nil || !reflect.DeepEqual(old, out) {
 			t.Fatal(old, err)
+		}
+	}
+}
+
+func TestOffsetIndependentRevisions(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		e, q, src := setup(t)
+		ctx := t.Context()
+		src.Now = func() time.Time { return q.End.Time }
+		original := src.Records[0]
+		original.Occurred.Time = original.Occurred.In(time.FixedZone("east", 3600))
+		src.Records[0] = original
+		var stored string
+		if legacy {
+			stored = contract.Digest(original)
+			obs := Observation{Version: "observation/1", Refund: original, ID: "legacy", Channel: "provider_api", Observed: q.End, Revision: stored, Action: "import"}
+			if err := e.DB.Within(ctx, false, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload) values ($1,$2,$3,'import',$4)`, obs.ID, original.ID, stored, obs)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			_, first := scan(ctx, t, e, q)
+			stored = first.Observations[0].Revision
+			if stored == contract.Digest(original) {
+				t.Fatal("raw offset used as revision")
+			}
+		}
+		for _, zone := range []*time.Location{time.UTC, time.FixedZone("west", -7*3600)} {
+			src.Records[0].Occurred.Time = original.Occurred.In(zone)
+			plan, out := scan(ctx, t, e, q)
+			if plan.Partial() || out.Report.Partial() || out.Report.Imports != 0 || out.Report.Repeats != 1 || len(out.Observations) != 1 || out.Observations[0].Revision != stored || out.Observations[0].Occurred.Format(time.RFC3339) != original.Occurred.Format(time.RFC3339) {
+				t.Fatal(out)
+			}
+		}
+		src.Records[0].Occurred.Time = original.Occurred.Add(time.Second)
+		p, out := scan(ctx, t, e, q)
+		if !p.Partial() || !out.Report.Partial() || len(out.Observations) != 2 {
+			t.Fatal(out)
 		}
 	}
 }

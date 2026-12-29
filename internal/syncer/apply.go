@@ -16,25 +16,26 @@ import (
 )
 
 type Report struct {
-	RescanOf      string              `json:"rescan_of,omitempty"`
-	CommitUnknown bool                `json:"commit_unknown,omitempty"`
-	Version       string              `json:"schema_version"`
-	Deliveries    int                 `json:"deliveries"`
-	ID            string              `json:"run_id"`
-	Query         contract.Request    `json:"query"`
-	Digest        string              `json:"plan_digest"`
-	AsOf          contract.Instant    `json:"as_of"`
-	Checkpoint    int64               `json:"checkpoint"`
-	Pages         int                 `json:"committed_pages"`
-	Complete      bool                `json:"traversal_complete"`
-	Imports       int                 `json:"imports"`
-	Repeats       int                 `json:"repeats"`
-	Inventory     map[string]int      `json:"inventory_counts"`
-	Webhooks      []inventory.Row     `json:"webhooks,omitempty"`
-	Conflicts     []string            `json:"conflicts"`
-	Coverage      []recovery.Interval `json:"coverage"`
-	Unconfirmed   []string            `json:"unconfirmed"`
-	Next          string              `json:"next_step"`
+	InventoryCoverage *inventory.Coverage `json:"inventory_coverage,omitempty"`
+	RescanOf          string              `json:"rescan_of,omitempty"`
+	CommitUnknown     bool                `json:"commit_unknown,omitempty"`
+	Version           string              `json:"schema_version"`
+	Deliveries        int                 `json:"deliveries"`
+	ID                string              `json:"run_id"`
+	Query             contract.Request    `json:"query"`
+	Digest            string              `json:"plan_digest"`
+	AsOf              contract.Instant    `json:"as_of"`
+	Checkpoint        int64               `json:"checkpoint"`
+	Pages             int                 `json:"committed_pages"`
+	Complete          bool                `json:"traversal_complete"`
+	Imports           int                 `json:"imports"`
+	Repeats           int                 `json:"repeats"`
+	Inventory         map[string]int      `json:"inventory_counts"`
+	Webhooks          []inventory.Row     `json:"webhooks,omitempty"`
+	Conflicts         []string            `json:"conflicts"`
+	Coverage          []recovery.Interval `json:"coverage"`
+	Unconfirmed       []string            `json:"unconfirmed"`
+	Next              string              `json:"next_step"`
 }
 
 func (r Report) Partial() bool {
@@ -49,22 +50,29 @@ func (r Report) Partial() bool {
 	return false
 }
 
+// Partial predicts the command result if every reviewed page commits.
+func (p Plan) Partial() bool { return p.report(len(p.Pages)).Partial() }
+
 func (p Plan) report(n int) Report {
 	first := p.Pages[0]
-	r := Report{RescanOf: p.RescanOf, Version: "report/1", ID: p.ID, Query: p.Query, Digest: p.Digest, AsOf: first.AsOf, Checkpoint: p.Checkpoint + int64(n),
+	r := Report{InventoryCoverage: p.InventoryCoverage, RescanOf: p.RescanOf, Version: "report/1", ID: p.ID, Query: p.Query, Digest: p.Digest, AsOf: first.AsOf, Checkpoint: p.Checkpoint + int64(n),
 		Pages: n, Complete: n == len(p.Pages), Inventory: map[string]int{}, Conflicts: []string{}, Next: "resume or preview again"}
-	r.Coverage = recovery.Coverage(p.Query.Window, first.From, first.AsOf, r.Complete)
+	r.Coverage = recovery.Coverage(p.Query.Window, first.From, first.AsOf, r.Complete && !first.VisibilityPending)
+	seen := map[string]bool{}
 	conflicts, webhooks := map[string]bool{}, map[string]bool{}
 	for _, page := range p.Pages[:n] {
 		for _, row := range page.Webhooks {
-			key := hash(row)
+			key := contract.Digest(row)
 			if !webhooks[key] {
 				r.Webhooks = append(r.Webhooks, row)
 				webhooks[key] = true
 			}
 		}
 		for _, d := range page.Actions {
-			r.Inventory[d.Inventory]++
+			if !seen[d.ID] {
+				seen[d.ID] = true
+				r.Inventory[d.Inventory]++
+			}
 			switch d.Write {
 			case "import":
 				r.Imports++
@@ -201,7 +209,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 				return err
 			}
 			got := e.summarize(page, idx)
-			if hash(got) != hash(want) {
+			if contract.Digest(got) != contract.Digest(want) {
 				return ErrStale
 			}
 			if hook != nil {
