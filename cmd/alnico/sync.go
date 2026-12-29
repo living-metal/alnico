@@ -185,7 +185,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	for _, page := range p.Pages {
 		for _, action := range page.Actions {
-			if action.Write == "conflict" {
+			if len(action.Conflicting) > 0 || action.Write == "conflict" {
 				return errPartial
 			}
 		}

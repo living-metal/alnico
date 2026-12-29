@@ -49,7 +49,7 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 }
 
 func Index(ctx context.Context, tx pgx.Tx) (recovery.Index, error) {
-	rows, err := tx.Query(ctx, "select record_id,revision,action from alnico.observations")
+	rows, err := tx.Query(ctx, "select record_id,revision,action,coalesce((payload->>'provider_revision')::bigint,0) from alnico.observations")
 	if err != nil {
 		return nil, err
 	}
@@ -57,13 +57,14 @@ func Index(ctx context.Context, tx pgx.Tx) (recovery.Index, error) {
 	idx := recovery.Index{}
 	for rows.Next() {
 		var id, rev, action string
-		if err := rows.Scan(&id, &rev, &action); err != nil {
+		var order int64
+		if err := rows.Scan(&id, &rev, &action, &order); err != nil {
 			return nil, err
 		}
 		if idx[id] == nil {
-			idx[id] = map[string]string{}
+			idx[id] = map[string]recovery.Version{}
 		}
-		idx[id][rev] = action
+		idx[id][rev] = recovery.Version{Order: order, Conflict: action == "conflict"}
 	}
 	return idx, rows.Err()
 }

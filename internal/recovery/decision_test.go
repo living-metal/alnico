@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -29,28 +30,28 @@ func TestDecisions(t *testing.T) {
 	}
 	row := contract.Record{Scope: q.Scope, Kind: "refund", ID: "rf_018"}
 	idx := Index{}
-	if d := idx.Decide(nil, row, "a"); d.Inventory != "initial" || d.Write != "import" {
+	if d := idx.Decide(nil, row, "a", 0); d.Inventory != "initial" || d.Write != "import" {
 		t.Fatal(d)
 	}
 	idx = Index{}
-	first := idx.Decide(f, row, "a")
-	repeat := idx.Decide(f, row, "a")
+	first := idx.Decide(f, row, "a", 0)
+	repeat := idx.Decide(f, row, "a", 0)
 	if first.Write != "import" || repeat.Write != "repeat" || repeat.Inventory != "absent" {
 		t.Fatal(first, repeat)
 	}
 	first.Write = "repeat"
-	if first != repeat {
+	if !reflect.DeepEqual(first, repeat) {
 		t.Fatal("only write decision may change")
 	}
-	if idx.Decide(f, row, "b").Write != "conflict" {
+	if idx.Decide(f, row, "b", 0).Write != "conflict" {
 		t.Fatal("ambiguous revision")
 	}
 	f.Rows = append(f.Rows, inventory.Row{Record: row})
-	if d := (Index{}).Decide(f, row, "a"); d.Write != "import" || d.Inventory != "present" {
+	if d := (Index{}).Decide(f, row, "a", 0); d.Write != "import" || d.Inventory != "present" {
 		t.Fatal(d)
 	}
 	row.ID = "other"
-	if d := idx.Decide(f, row, "a"); d.Inventory != "absent" || d.Write != "import" {
+	if d := idx.Decide(f, row, "a", 0); d.Inventory != "absent" || d.Write != "import" {
 		t.Fatal(d)
 	}
 	if ids := Unconfirmed(f, []Decision{{ID: "other"}}); len(ids) != 1 || ids[0] != "rf_018" {

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/inventory"
 	"github.com/living-metal/alnico/internal/provider"
 	"github.com/living-metal/alnico/internal/recovery"
 	"github.com/living-metal/alnico/internal/store"
@@ -26,6 +27,7 @@ type Report struct {
 	Imports     int                 `json:"imports"`
 	Repeats     int                 `json:"repeats"`
 	Inventory   map[string]int      `json:"inventory_counts"`
+	Webhooks    []inventory.Row     `json:"webhooks,omitempty"`
 	Conflicts   []string            `json:"conflicts"`
 	Coverage    []recovery.Interval `json:"coverage"`
 	Unconfirmed []string            `json:"unconfirmed"`
@@ -49,7 +51,15 @@ func (p Plan) report(n int) Report {
 	r := Report{Version: "report/1", ID: p.ID, Query: p.Query, Digest: p.Digest, AsOf: first.AsOf, Checkpoint: p.Checkpoint + int64(n),
 		Pages: n, Complete: n == len(p.Pages), Inventory: map[string]int{}, Conflicts: []string{}, Next: "resume or preview again"}
 	r.Coverage = recovery.Coverage(p.Query.Window, first.From, first.AsOf, r.Complete)
+	conflicts, webhooks := map[string]bool{}, map[string]bool{}
 	for _, page := range p.Pages[:n] {
+		for _, row := range page.Webhooks {
+			key := hash(row)
+			if !webhooks[key] {
+				r.Webhooks = append(r.Webhooks, row)
+				webhooks[key] = true
+			}
+		}
 		for _, d := range page.Actions {
 			r.Inventory[d.Inventory]++
 			switch d.Write {
@@ -57,7 +67,9 @@ func (p Plan) report(n int) Report {
 				r.Imports++
 			case "repeat":
 				r.Repeats++
-			case "conflict":
+			}
+			if (len(d.Conflicting) > 0 || d.Write == "conflict") && !conflicts[d.ID] {
+				conflicts[d.ID] = true
 				r.Conflicts = append(r.Conflicts, d.ID)
 			}
 		}

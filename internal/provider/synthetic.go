@@ -19,8 +19,10 @@ import (
 
 type Refund struct {
 	contract.Record
-	SaleID   string           `json:"sale_id"`
-	Occurred contract.Instant `json:"occurred_at"`
+	Status           string           `json:"status,omitempty"`
+	ProviderRevision int64            `json:"provider_revision,omitempty"`
+	SaleID           string           `json:"sale_id"`
+	Occurred         contract.Instant `json:"occurred_at"`
 }
 type Page struct {
 	From    contract.Instant `json:"available_from"`
@@ -38,7 +40,7 @@ func (p Page) Validate(q contract.Request) error {
 		if err := r.Validate(q.Scope); err != nil {
 			return fmt.Errorf("records[%d].%w", i, err)
 		}
-		if r.Kind != q.Resource || r.SaleID == "" || !q.Contains(r.Occurred) || r.Occurred.Before(p.From.Time) || r.Occurred.After(p.AsOf.Time) {
+		if r.ProviderRevision < 0 || r.Kind != q.Resource || r.SaleID == "" || !q.Contains(r.Occurred) || r.Occurred.Before(p.From.Time) || r.Occurred.After(p.AsOf.Time) {
 			return fmt.Errorf("records[%d]: invalid refund or window", i)
 		}
 	}

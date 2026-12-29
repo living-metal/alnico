@@ -46,7 +46,7 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 		rows, err := tx.Query(ctx, `select distinct on (o.record_id,o.revision) o.payload
  from alnico.pages as p
  cross join lateral jsonb_array_elements(p.result->'actions') as d
- join alnico.observations as o on o.scope=p.scope and o.record_id=d->>'record_id' and o.revision=d->>'revision'
+ join alnico.observations as o on o.scope=p.scope and o.record_id=d->>'record_id' and (o.revision=d->>'revision' or (d->'conflicting_revisions') ? o.revision)
  where p.run_id=$1 order by o.record_id,o.revision`, id)
 		if err != nil {
 			return err

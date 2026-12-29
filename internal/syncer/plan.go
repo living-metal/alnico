@@ -42,10 +42,11 @@ type Plan struct {
 	Digest      string              `json:"digest"`
 }
 type Summary struct {
-	From    contract.Instant    `json:"available_from"`
-	AsOf    contract.Instant    `json:"as_of"`
-	Actions []recovery.Decision `json:"actions"`
-	Digest  string              `json:"digest"`
+	From     contract.Instant    `json:"available_from"`
+	AsOf     contract.Instant    `json:"as_of"`
+	Actions  []recovery.Decision `json:"actions"`
+	Webhooks []inventory.Row     `json:"webhooks,omitempty"`
+	Digest   string              `json:"digest"`
 }
 
 // All inputs are validated JSON values with deterministic struct encodings.
@@ -76,8 +77,17 @@ func (e Engine) Check(p Plan, approved string) error {
 
 func (e Engine) summarize(page provider.Page, idx recovery.Index) Summary {
 	s := Summary{From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
+	seen := map[string]bool{}
 	for _, r := range page.Records {
-		s.Actions = append(s.Actions, idx.Decide(e.Inventory, r.Record, hash(r)))
+		s.Actions = append(s.Actions, idx.Decide(e.Inventory, r.Record, hash(r), r.ProviderRevision))
+		seen[r.ID] = true
+	}
+	if e.Inventory != nil {
+		for _, row := range e.Inventory.Rows {
+			if row.Source == "webhook" && row.Kind == "refund" && row.Scope == e.DB.Scope && seen[row.ID] {
+				s.Webhooks = append(s.Webhooks, row)
+			}
+		}
 	}
 	// Bind continuation without persisting the cursor in the review file.
 	s.Digest = hash(struct {

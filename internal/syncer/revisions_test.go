@@ -1,0 +1,118 @@
+package syncer
+
+import (
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/inventory"
+	"github.com/living-metal/alnico/internal/provider"
+)
+
+func scan(t *testing.T, e Engine, q contract.Request) (Plan, Evidence) {
+	t.Helper()
+	ctx := t.Context()
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Apply(ctx, p, p.Digest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.Export(ctx, p.ID)
+	if err != nil || !reflect.DeepEqual(out.Report, r) {
+		t.Fatal(out, r, err)
+	}
+	return p, out
+}
+
+func newClient(t *testing.T, e Engine) Engine {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), e.DB.Conn.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(t.Context()) })
+	e.DB.Conn = conn
+	return e
+}
+
+func TestLateWebhookAndReorderedOverlap(t *testing.T) {
+	e, q, src := setup(t)
+	src.Limit = 1
+	original := src.Records[0]
+	other := original
+	other.ID = "rf_other"
+	src.Records = []provider.Refund{original, other, original}
+	first, out := scan(t, e, q)
+	if out.Report.Imports != 2 || out.Report.Repeats != 1 || len(out.Observations) != 2 {
+		t.Fatal(out)
+	}
+	src.Now = func() time.Time { return q.End.Time }
+	late := original
+	late.ID = "rf_late"
+	src.Records = []provider.Refund{other, original, late, original}
+	e.Inventory.Rows = append(e.Inventory.Rows, inventory.Row{Record: original.Record, Source: "webhook", EventID: "late-event", ObservationID: "receipt-1"})
+	_, again := scan(t, e, q)
+	if again.Report.Imports != 1 || again.Report.Repeats != 3 || len(again.Observations) != 3 || again.Report.Inventory["present"] != 2 || len(again.Report.Webhooks) != 1 || again.Report.Webhooks[0].EventID != "late-event" {
+		t.Fatal(again)
+	}
+	if !reflect.DeepEqual(out.Observations[0], again.Observations[0]) || again.Observations[0].EventID != nil || again.Observations[0].Record.ID != "rf_018" {
+		t.Fatal(again)
+	}
+	old, err := e.Export(t.Context(), first.ID)
+	if err != nil || !reflect.DeepEqual(old, out) {
+		t.Fatal(old, err)
+	}
+}
+
+func TestRevisionOrderAndConflictHistory(t *testing.T) {
+	for _, ordered := range []bool{true, false} {
+		e, q, src := setup(t)
+		src.Now = func() time.Time { return q.End.Time }
+		if ordered {
+			src.Records[0].ProviderRevision = 2
+		}
+		src.Records[0].Status = "pending"
+		original := src.Records[0]
+		first, out := scan(t, e, q)
+		wantRelation := "unordered"
+		count := 2
+		if ordered {
+			for _, tc := range []struct {
+				revision int64
+				relation string
+			}{{3, "newer"}, {1, "stale"}} {
+				src.Records[0].ProviderRevision = tc.revision
+				p, revision := scan(t, e, q)
+				if p.Pages[0].Actions[0].Relation != tc.relation || revision.Report.Partial() || revision.Report.Imports != 1 {
+					t.Fatal(p, revision)
+				}
+			}
+			src.Records[0] = original
+			count = 4
+			wantRelation = "reused_revision"
+		}
+		src.Records[0].Status = "succeeded"
+		p, conflict := scan(t, e, q)
+		if p.Pages[0].Actions[0].Relation != wantRelation || len(conflict.Report.Conflicts) != 1 || len(conflict.Observations) != count || !conflict.Report.Partial() {
+			t.Fatal(p, conflict)
+		}
+		e = newClient(t, e)
+		for _, r := range []provider.Refund{src.Records[0], original} {
+			src.Records[0] = r
+			_, repeat := scan(t, e, q)
+			if repeat.Report.Repeats != 1 || repeat.Report.Imports != 0 || !reflect.DeepEqual(repeat.Report.Conflicts, conflict.Report.Conflicts) || !reflect.DeepEqual(repeat.Observations, conflict.Observations) {
+				t.Fatal(repeat)
+			}
+		}
+		old, err := e.Export(t.Context(), first.ID)
+		if err != nil || !reflect.DeepEqual(old, out) {
+			t.Fatal(old, err)
+		}
+	}
+}
