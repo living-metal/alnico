@@ -1,0 +1,23 @@
+{
+  "schema_version": "example/1",
+  "observation_id": "obs_018",
+  "tenant_id": "tenant_demo",
+  "environment": "test",
+  "source": {
+    "provider": "synthetic",
+    "account_id": "demo",
+    "channel": "provider_api",
+    "provider_event_id": null,
+    "record_id": "rf_018",
+    "occurred_at": "2026-03-02T13:30:00Z",
+    "observed_at": "2026-03-03T09:00:00Z"
+  },
+  "kind": "refund",
+  "amount_minor": 500,
+  "currency": "USD",
+  "references": [
+    {"namespace":"provider.sale","id":"ch_017"},
+    {"namespace":"provider.payout","id":"payout_17"},
+    {"namespace":"external_ledger.export_row","id":"row_431"}
+  ]
+}
