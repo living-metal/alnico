@@ -30,8 +30,19 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, "select set_config('alnico.scope',$1,true)", string(b)); err != nil {
+		// Administrators and BYPASSRLS roles would otherwise read every account.
+		var isolated bool
+		err = tx.QueryRow(ctx, `select
+			pg_catalog.row_security_active('alnico.observations') and
+			pg_catalog.row_security_active('alnico.checkpoints') and
+			pg_catalog.row_security_active('alnico.runs') and
+			pg_catalog.row_security_active('alnico.pages'),
+			pg_catalog.set_config('alnico.scope', $1, true)`, string(b)).Scan(&isolated, nil)
+		if err != nil {
 			return err
+		}
+		if !isolated {
+			return errors.New("row security inactive: connect as alnico_app")
 		}
 		return fn(tx)
 	})

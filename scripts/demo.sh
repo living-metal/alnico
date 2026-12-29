@@ -17,6 +17,14 @@ export ALNICO_TEST_DATABASE_URL="$ALNICO_DATABASE_URL"
 export ALNICO_SCOPE
 ALNICO_SCOPE=$(jq -c .scope "$fixture/request.json")
 
+# An administrative connection would bypass the scope policies.
+status=0
+ALNICO_DATABASE_URL="postgres://postgres:local_demo@127.0.0.1:$port/alnico?sslmode=disable" \
+  bin/alnico sync --preview --request "$fixture/request.json" --plan-out "$out/unsafe.json" \
+  2>"$out/privileged.log" || status=$?
+[[ $status == 2 && ! -e "$out/unsafe.json" ]]
+grep -q 'row security inactive' "$out/privileged.log"
+
 # Exercise real process exits without adding crash switches to the shipped CLI.
 go test -count=1 -v -run '^TestCrash$' ./internal/syncer
 
