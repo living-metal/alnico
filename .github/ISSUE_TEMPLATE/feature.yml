@@ -1,0 +1,16 @@
+name: Feature request
+description: Propose a change to Alnico.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you need to recover or verify?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: How would you test it?
+      description: Use a synthetic example. Include what should remain unchanged.
+    validations:
+      required: true
