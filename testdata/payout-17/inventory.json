@@ -1,0 +1,45 @@
+{
+  "schema_version": "inventory/1",
+  "scope": {
+    "tenant_id": "tenant_demo",
+    "environment": "test",
+    "provider": "synthetic",
+    "account_id": "demo"
+  },
+  "captured_at": "2026-03-03T09:00:00Z",
+  "coverage": {
+    "resource": "refund",
+    "start": "2026-03-01T00:00:00Z",
+    "end_exclusive": "2026-03-04T00:00:00Z",
+    "status": "incomplete"
+  },
+  "rows": [
+    {
+      "scope": {
+        "tenant_id": "tenant_demo",
+        "environment": "test",
+        "provider": "synthetic",
+        "account_id": "demo"
+      },
+      "record_id": "ch_017",
+      "kind": "sale",
+      "amount_minor": 2450,
+      "currency": "USD",
+      "source": "webhook",
+      "provider_event_id": "evt_017"
+    },
+    {
+      "scope": {
+        "tenant_id": "tenant_demo",
+        "environment": "test",
+        "provider": "synthetic",
+        "account_id": "demo"
+      },
+      "record_id": "fee_017",
+      "kind": "fee",
+      "amount_minor": 75,
+      "currency": "USD",
+      "source": "fee_file"
+    }
+  ]
+}
