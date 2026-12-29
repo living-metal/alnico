@@ -58,6 +58,23 @@ func scopeFromEnv() (contract.Scope, error) {
 	return s, nil
 }
 
+func parseFlags(flags *flag.FlagSet, args []string) error {
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return errUsage
+	}
+	// An unset shell variable must not silently disable inventory or rescan checks.
+	var empty string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" {
+			empty = f.Name
+		}
+	})
+	if empty != "" {
+		return fmt.Errorf("--%s requires a non-empty value", empty)
+	}
+	return nil
+}
+
 func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -74,18 +91,8 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	dir := flags.String("provider-dir", "", "")
 	asOf := flags.String("as-of", "", "")
 	deny := flags.String("deny-until", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
-		return errUsage
-	}
-	// An unset shell variable must not silently disable inventory or rescan checks.
-	var empty string
-	flags.Visit(func(f *flag.Flag) {
-		if f.Value.String() == "" {
-			empty = f.Name
-		}
-	})
-	if empty != "" {
-		return fmt.Errorf("--%s requires a non-empty value", empty)
+	if err := parseFlags(flags, args); err != nil {
+		return err
 	}
 	if *stripe && (*dir != "" || *asOf != "" || *deny != "") {
 		return errUsage
@@ -211,8 +218,12 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("export", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	id := flags.String("run", "", "")
+	payout := flags.String("payout-report", "", "")
 	dir := flags.String("out", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *id == "" || *dir == "" {
+	if err := parseFlags(flags, args); err != nil {
+		return err
+	}
+	if *id == "" || *dir == "" {
 		return errUsage
 	}
 	scope, err := scopeFromEnv()
@@ -228,6 +239,19 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 	evidence, err := e.Export(ctx, *id)
 	if err != nil {
 		return err
+	}
+	if *payout != "" {
+		meta, err := input(*payout+".json", syncer.MaxPlan)
+		if err != nil {
+			return err
+		}
+		data, err := input(*payout, maxInventory)
+		if err != nil {
+			return err
+		}
+		if err = evidence.AttachPayouts(meta, data); err != nil {
+			return err
+		}
 	}
 	if err = evidence.Write(*dir); err != nil {
 		return errors.New("cannot write evidence: use an unused directory")

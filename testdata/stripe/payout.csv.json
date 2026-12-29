@@ -1,0 +1,7 @@
+{
+  "scope": {"tenant_id":"tenant_demo","environment":"test","provider":"stripe","account_id":"acct_demo"},
+  "report_type": "payout_reconciliation.itemized.7",
+  "report_run_id": "frr_demo",
+  "payout_type": "automatic",
+  "sha256": "ec136e743c948caeabad25b749ca25f802a6f00fd52fdda093b3a0ec9e8bcc24"
+}

@@ -15,6 +15,7 @@ import (
 )
 
 type Evidence struct {
+	Payouts      *PayoutEvidence
 	Report       Report
 	Observations []Observation
 }
@@ -104,7 +105,11 @@ func (e Evidence) Write(dir string) error {
 	defer func() { _ = root.Close() }()
 	r := e.Report
 	m := Manifest{Version: "evidence/1", Connector: connector(r.Query), Query: r.Query, ID: r.ID, Partial: r.Partial(), Coverage: r.Coverage, Files: map[string]string{}}
-	for name, v := range map[string]any{"report.json": r, "observations.json": e.Observations} {
+	files := map[string]any{"report.json": r, "observations.json": e.Observations}
+	if e.Payouts != nil {
+		files["payouts.json"] = e.Payouts
+	}
+	for name, v := range files {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
