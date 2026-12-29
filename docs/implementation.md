@@ -51,9 +51,9 @@ Run the denied-day and late-webhook cases separately. In the first, mark 1 March
 Proposed command sequence for a local, preconfigured database and synthetic source. The third command is needed only after interruption.
 
 ```sh
-alnico sync --request request.json --inventory inventory.json --preview --plan-out plan.json
-alnico sync --apply plan.json --expect-digest PLAN_DIGEST --inventory inventory.json
-alnico sync --resume RUN_ID --plan plan.json --inventory inventory.json
+alnico sync --provider-dir provider --request request.json --inventory inventory.json --preview --plan-out plan.json
+alnico sync --provider-dir provider --apply plan.json --expect-digest PLAN_DIGEST --inventory inventory.json
+alnico sync --provider-dir provider --resume RUN_ID --plan plan.json --inventory inventory.json
 alnico export --run RUN_ID --out evidence/
 ```
 

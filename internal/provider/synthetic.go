@@ -102,8 +102,13 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 			return Page{}, errors.New("source visibility decreased: verify the clock and preview again")
 		}
 		n, err := strconv.Atoi(strings.TrimPrefix(cursor, "page-"))
-		if err != nil || cursor != "page-"+strconv.Itoa(n) || n <= 0 || n >= len(p.Records) {
+		if err != nil || cursor != "page-"+strconv.Itoa(n) || n <= 0 {
 			return Page{}, ErrCursor
+		}
+		// A valid continuation that no longer fits this snapshot can be
+		// caused by selecting another folder. Never expire the durable run.
+		if n >= len(p.Records) {
+			return Page{}, ErrSnapshot
 		}
 		start = n
 	}
@@ -148,6 +153,7 @@ func HTTP(origin string) Reader {
 	return httpReader(origin, 5*time.Second, 12*time.Second)
 }
 
+var ErrSnapshot = errors.New("snapshot changed: check --provider-dir and resume with the reviewed source")
 var ErrCursor = errors.New("invalid or expired cursor: preview a new window with overlap")
 
 func httpReader(origin string, timeout, budget time.Duration) Reader {

@@ -174,6 +174,11 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 	}
 	for n < len(p.Pages) {
 		page, err := e.Read(ctx, p.Query, cursor)
+		if errors.Is(err, provider.ErrSnapshot) {
+			r := p.report(n)
+			r.Next = err.Error()
+			return r, err
+		}
 		if errors.Is(err, provider.ErrCursor) && cursor != "" {
 			if markErr := e.expire(ctx, p.ID, n); markErr != nil {
 				return p.report(n), markErr

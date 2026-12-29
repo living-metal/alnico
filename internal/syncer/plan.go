@@ -4,7 +4,6 @@ package syncer
 import (
 	"context"
 	"crypto/rand"
-
 	"encoding/json"
 	"errors"
 

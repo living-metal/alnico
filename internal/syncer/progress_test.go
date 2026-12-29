@@ -265,3 +265,39 @@ func TestUnknownRunCreation(t *testing.T) {
 		})
 	}
 }
+
+func TestShortSnapshotDoesNotExpireRun(t *testing.T) {
+	e, q, src := setup(t)
+	ctx := t.Context()
+	src.Limit = 1
+	second := src.Records[0]
+	second.ID = "rf_second"
+	src.Records = append(src.Records, second)
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pause on the second page, then reconnect with a shorter snapshot.
+	e.Read = func(ctx context.Context, q contract.Request, cursor string) (provider.Page, error) {
+		if cursor != "" {
+			return provider.Page{}, context.Canceled
+		}
+		return src.Read(ctx, q, cursor)
+	}
+	if r, err := e.Apply(ctx, p, p.Digest, ""); !errors.Is(err, context.Canceled) || r.Pages != 1 {
+		t.Fatal(r, err)
+	}
+	e = newClient(t, e)
+	short := *src
+	short.Records = short.Records[:1]
+	e.Read = short.Read
+	r, err := e.Apply(ctx, p, "", p.ID)
+	if !errors.Is(err, provider.ErrSnapshot) || !strings.Contains(r.Next, "--provider-dir") || r.Pages != 1 {
+		t.Fatal(r, err)
+	}
+	e.Read = src.Read
+	r, err = e.Apply(ctx, p, "", p.ID)
+	if err != nil || !r.Complete || r.Imports != 2 || r.Checkpoint != 16 {
+		t.Fatal(r, err)
+	}
+}

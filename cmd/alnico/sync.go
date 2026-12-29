@@ -68,11 +68,14 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	request := flags.String("request", "", "")
 	inventoryPath := flags.String("inventory", "", "")
 	planOut := flags.String("plan-out", "", "")
-	dir := flags.String("provider-dir", "testdata/payout-17/provider", "")
+	dir := flags.String("provider-dir", "", "")
 	asOf := flags.String("as-of", "", "")
 	deny := flags.String("deny-until", "", "")
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errUsage
+	}
+	if *dir == "" {
+		return errors.New("--provider-dir required: select the synthetic snapshot explicitly")
 	}
 	scope, err := scopeFromEnv()
 	if err != nil {

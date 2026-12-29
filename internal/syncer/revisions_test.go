@@ -131,7 +131,15 @@ func TestOffsetIndependentRevisions(t *testing.T) {
 			stored = contract.Digest(original)
 			obs := Observation{Version: "observation/1", Refund: original, ID: "legacy", Channel: "provider_api", Observed: q.End, Revision: stored, Action: "import"}
 			if err := e.DB.Within(ctx, false, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload) values ($1,$2,$3,'import',$4)`, obs.ID, original.ID, stored, obs)
+				// Older scans could persist both the original offset and a
+				// false conflict for the same instant written in UTC.
+				duplicate := obs
+				duplicate.ID, duplicate.Action = "utc", "conflict"
+				duplicate.Occurred.Time = duplicate.Occurred.UTC()
+				duplicate.Revision = contract.Digest(duplicate.Refund)
+				_, err := tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload)
+					values ($1,$2,$3,'import',$4),($5,$2,$6,'conflict',$7)`,
+					obs.ID, original.ID, stored, obs, duplicate.ID, duplicate.Revision, duplicate)
 				return err
 			}); err != nil {
 				t.Fatal(err)
