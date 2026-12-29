@@ -62,7 +62,7 @@ A local refund without an upstream counterpart remains unconfirmed. Never delete
 Use the [Payout 17 scenario](docs/implementation.md#payout-17) with a synthetic provider and a hand-authored inventory. Sale `ch_017` arrived by webhook. Fee `fee_017` came from a separate file. A proposed CLI preview reads the scope and bounds from a request file.
 
 ```text
-$ alnico sync --request request.json --inventory inventory.json --preview --plan-out plan.json
+$ alnico sync --provider-dir provider --request request.json --inventory inventory.json --preview --plan-out plan.json
 scope           tenant_demo / test / synthetic / demo / refunds
 window          [2026-03-01T00:00:00Z, 2026-03-04T00:00:00Z)
 inventory       rf_018 absent    USD 5.00    provider_api

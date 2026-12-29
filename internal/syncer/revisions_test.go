@@ -1,0 +1,167 @@
+package syncer
+
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/inventory"
+	"github.com/living-metal/alnico/internal/provider"
+)
+
+func scan(ctx context.Context, t *testing.T, e Engine, q contract.Request) (Plan, Evidence) {
+	t.Helper()
+
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Apply(ctx, p, p.Digest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.Export(ctx, p.ID)
+	if err != nil || !reflect.DeepEqual(out.Report, r) {
+		t.Fatal(out, r, err)
+	}
+	return p, out
+}
+
+func newClient(t *testing.T, e Engine) Engine {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), e.DB.Conn.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(t.Context()) })
+	e.DB.Conn = conn
+	return e
+}
+
+func TestLateWebhookAndReorderedOverlap(t *testing.T) {
+	e, q, src := setup(t)
+	src.Limit = 1
+	original := src.Records[0]
+	other := original
+	other.ID = "rf_other"
+	src.Records = []provider.Refund{original, other, original}
+	first, out := scan(t.Context(), t, e, q)
+	if out.Report.Inventory["absent"] != 2 || out.Report.Imports != 2 || out.Report.Repeats != 1 || len(out.Observations) != 2 {
+		t.Fatal(out)
+	}
+	src.Now = func() time.Time { return q.End.Time }
+	late := original
+	late.ID = "rf_late"
+	src.Records = []provider.Refund{other, original, late, original}
+	e.Inventory.Rows = append(e.Inventory.Rows, inventory.Row{Record: original.Record, Source: "webhook", EventID: "late-event", ObservationID: "receipt-1"})
+	_, again := scan(t.Context(), t, e, q)
+	if again.Report.Imports != 1 || again.Report.Repeats != 3 || len(again.Observations) != 3 || again.Report.Inventory["present"] != 1 || again.Report.Inventory["absent"] != 2 || len(again.Report.Webhooks) != 1 || again.Report.Webhooks[0].EventID != "late-event" {
+		t.Fatal(again)
+	}
+	if !reflect.DeepEqual(out.Observations[0], again.Observations[0]) || again.Observations[0].EventID != nil || again.Observations[0].Record.ID != "rf_018" {
+		t.Fatal(again)
+	}
+	old, err := e.Export(t.Context(), first.ID)
+	if err != nil || !reflect.DeepEqual(old, out) {
+		t.Fatal(old, err)
+	}
+}
+
+func TestRevisionOrderAndConflictHistory(t *testing.T) {
+	for _, ordered := range []bool{true, false} {
+		e, q, src := setup(t)
+		src.Now = func() time.Time { return q.End.Time }
+		if ordered {
+			src.Records[0].ProviderRevision = 2
+		}
+		src.Records[0].Status = "pending"
+		original := src.Records[0]
+		first, out := scan(t.Context(), t, e, q)
+		wantRelation := "unordered"
+		count := 2
+		if ordered {
+			for _, tc := range []struct {
+				revision int64
+				relation string
+			}{{3, "newer"}, {1, "stale"}} {
+				src.Records[0].ProviderRevision = tc.revision
+				p, revision := scan(t.Context(), t, e, q)
+				if p.Pages[0].Actions[0].Relation != tc.relation || revision.Report.Partial() || revision.Report.Imports != 1 {
+					t.Fatal(p, revision)
+				}
+			}
+			src.Records[0] = original
+			count = 4
+			wantRelation = "reused_revision"
+		}
+		src.Records[0].Status = "succeeded"
+		p, conflict := scan(t.Context(), t, e, q)
+		if p.Pages[0].Actions[0].Relation != wantRelation || len(conflict.Report.Conflicts) != 1 || len(conflict.Observations) != count || !conflict.Report.Partial() {
+			t.Fatal(p, conflict)
+		}
+		e = newClient(t, e)
+		for _, r := range []provider.Refund{src.Records[0], original} {
+			src.Records[0] = r
+			_, repeat := scan(t.Context(), t, e, q)
+			if repeat.Report.Repeats != 1 || repeat.Report.Imports != 0 || !reflect.DeepEqual(repeat.Report.Conflicts, conflict.Report.Conflicts) || !reflect.DeepEqual(repeat.Observations, conflict.Observations) {
+				t.Fatal(repeat)
+			}
+		}
+		old, err := e.Export(t.Context(), first.ID)
+		if err != nil || !reflect.DeepEqual(old, out) {
+			t.Fatal(old, err)
+		}
+	}
+}
+
+func TestOffsetIndependentRevisions(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		e, q, src := setup(t)
+		ctx := t.Context()
+		src.Now = func() time.Time { return q.End.Time }
+		original := src.Records[0]
+		original.Occurred.Time = original.Occurred.In(time.FixedZone("east", 3600))
+		src.Records[0] = original
+		var stored string
+		if legacy {
+			stored = contract.Digest(original)
+			obs := Observation{Version: "observation/1", Refund: original, ID: "legacy", Channel: "provider_api", Observed: q.End, Revision: stored, Action: "import"}
+			if err := e.DB.Within(ctx, false, func(tx pgx.Tx) error {
+				// Older scans could persist both the original offset and a
+				// false conflict for the same instant written in UTC.
+				duplicate := obs
+				duplicate.ID, duplicate.Action = "utc", "conflict"
+				duplicate.Occurred.Time = duplicate.Occurred.UTC()
+				duplicate.Revision = contract.Digest(duplicate.Refund)
+				_, err := tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload)
+					values ($1,$2,$3,'import',$4),($5,$2,$6,'conflict',$7)`,
+					obs.ID, original.ID, stored, obs, duplicate.ID, duplicate.Revision, duplicate)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			_, first := scan(ctx, t, e, q)
+			stored = first.Observations[0].Revision
+			if stored == contract.Digest(original) {
+				t.Fatal("raw offset used as revision")
+			}
+		}
+		for _, zone := range []*time.Location{time.UTC, time.FixedZone("west", -7*3600)} {
+			src.Records[0].Occurred.Time = original.Occurred.In(zone)
+			plan, out := scan(ctx, t, e, q)
+			if plan.Partial() || out.Report.Partial() || out.Report.Imports != 0 || out.Report.Repeats != 1 || len(out.Observations) != 1 || out.Observations[0].Revision != stored || out.Observations[0].Occurred.Format(time.RFC3339) != original.Occurred.Format(time.RFC3339) {
+				t.Fatal(out)
+			}
+		}
+		src.Records[0].Occurred.Time = original.Occurred.Add(time.Second)
+		p, out := scan(ctx, t, e, q)
+		if !p.Partial() || !out.Report.Partial() || len(out.Observations) != 2 {
+			t.Fatal(out)
+		}
+	}
+}

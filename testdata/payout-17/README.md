@@ -1,6 +1,6 @@
 # Payout 17 recovery fixtures
 
-Run `go test -count=1 -run TestPayout17 .` from the Alnico repository root with the Go toolchain installed. The tests check the synthetic files and boundary cases offline. They do not run an import or exercise a database.
+Run `go test -count=1 . ./internal/contract ./internal/provider` from the Alnico repository root with the Go toolchain installed. The tests check the synthetic files and boundary cases offline. They do not run an import or exercise a database.
 
 These files adapt Living Metal’s hand-authored `payout-gap` v1, seed 17. All times are UTC. The JSON shapes are provisional.
 

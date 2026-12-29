@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/provider"
 	"github.com/living-metal/alnico/internal/recovery"
 )
 
@@ -17,6 +21,12 @@ type DB struct {
 	Scope contract.Scope
 }
 
+// Serializable reads lock whole index pages, so unrelated tenants can abort
+// each other. Allow many short retries before giving up.
+const maxRetries = 40
+
+// Within retries only writes that PostgreSQL explicitly rolled back. The
+// callback may run again and must keep all effects inside the transaction.
 func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) error {
 	if err := d.Scope.Validate(); err != nil {
 		return err
@@ -24,8 +34,9 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 	opts := pgx.TxOptions{IsoLevel: pgx.Serializable}
 	if readOnly {
 		opts.AccessMode = pgx.ReadOnly
+		opts.DeferrableMode = pgx.Deferrable
 	}
-	return pgx.BeginTxFunc(ctx, d.Conn, opts, func(tx pgx.Tx) error {
+	run := func(tx pgx.Tx) error {
 		b, err := json.Marshal(d.Scope)
 		if err != nil {
 			return err
@@ -45,11 +56,31 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 			return errors.New("row security inactive: connect as alnico_app")
 		}
 		return fn(tx)
-	})
+	}
+	for attempt := 0; ; attempt++ {
+		err := pgx.BeginTxFunc(ctx, d.Conn, opts, run)
+		var pg *pgconn.PgError
+		if readOnly || !errors.As(err, &pg) || (pg.Code != "40001" && pg.Code != "40P01") {
+			return err
+		}
+		if attempt == maxRetries {
+			return errors.New("database busy: retry with the same approval")
+		}
+		// Random waits keep competing writers from colliding in step again.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(rand.N(time.Millisecond << min(attempt, 8))): // #nosec G404 -- backoff jitter
+		}
+	}
 }
 
-func Index(ctx context.Context, tx pgx.Tx) (recovery.Index, error) {
-	rows, err := tx.Query(ctx, "select record_id,revision,action from alnico.observations")
+// Index loads only records referenced by this scan or page.
+func Index(ctx context.Context, tx pgx.Tx, ids []string) (recovery.Index, error) {
+	const query = `select record_id,revision,action,coalesce((payload->>'provider_revision')::bigint,0),
+    case when right(payload->>'occurred_at',1) <> 'Z' then payload end
+    from alnico.observations where record_id = any($1)`
+	rows, err := tx.Query(ctx, query, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -57,13 +88,27 @@ func Index(ctx context.Context, tx pgx.Tx) (recovery.Index, error) {
 	idx := recovery.Index{}
 	for rows.Next() {
 		var id, rev, action string
-		if err := rows.Scan(&id, &rev, &action); err != nil {
+		var order int64
+		var offset *provider.Refund
+		if err := rows.Scan(&id, &rev, &action, &order, &offset); err != nil {
 			return nil, err
 		}
 		if idx[id] == nil {
-			idx[id] = map[string]string{}
+			idx[id] = map[string]recovery.Version{}
 		}
-		idx[id][rev] = action
+		// Pre-UTC fingerprints may differ for the same instant. Keep the
+		// original key for joins against immutable page and observation rows.
+		key := rev
+		if offset != nil {
+			key = offset.RevisionKey()
+		}
+		if prior, ok := idx[id][key]; ok {
+			// Prefer the original import to a later offset-only conflict.
+			if !prior.Conflict || (action == "conflict" && prior.Stored <= rev) {
+				continue
+			}
+		}
+		idx[id][key] = recovery.Version{Order: order, Conflict: action == "conflict", Stored: rev}
 	}
 	return idx, rows.Err()
 }

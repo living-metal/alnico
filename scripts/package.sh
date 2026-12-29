@@ -12,13 +12,15 @@ out="dist/$version"
 mkdir -p "$out"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
+# Ship only tracked setup files. Never package local operator snapshots.
+git archive HEAD -- db testdata/payout-17 | tar -xf - -C "$stage"
 cp README.md LICENSE "$stage/"
 for os in linux darwin; do
   for arch in amd64 arm64; do
     CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
       -ldflags "-s -w -X main.version=$version -X main.commit=$commit" \
       -o "$stage/alnico" ./cmd/alnico
-    tar -czf "$out/alnico_${version}_${os}_${arch}.tar.gz" -C "$stage" alnico README.md LICENSE
+    tar -czf "$out/alnico_${version}_${os}_${arch}.tar.gz" -C "$stage" alnico README.md LICENSE db testdata
   done
 done
 

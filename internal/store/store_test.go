@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -73,5 +75,54 @@ func TestIsolationAndRollback(t *testing.T) {
 	var n int
 	if err := conn.QueryRow(ctx, "select count(*) from alnico.observations").Scan(&n); err != nil || n != 0 {
 		t.Fatal("unscoped read", n, err)
+	}
+}
+
+func TestRetryBudget(t *testing.T) {
+	dsn := os.Getenv("ALNICO_TEST_DATABASE_URL")
+	if dsn == "" {
+		if os.Getenv("ALNICO_REQUIRE_DB") == "1" {
+			t.Fatal("missing test database")
+		}
+		t.Skip("set ALNICO_TEST_DATABASE_URL")
+	}
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	db := DB{Conn: conn, Scope: contract.Scope{Tenant: rand.Text(), Account: "demo", Environment: "test", Provider: "synthetic"}}
+	attempts := 0
+	abort := func(ctx context.Context, code string, stop func() bool) error {
+		attempts = 0
+		return db.Within(ctx, false, func(tx pgx.Tx) error {
+			attempts++
+			if stop() {
+				return nil
+			}
+			_, err := tx.Exec(ctx, "do $$ begin raise exception 'abort' using errcode = '"+code+"'; end $$")
+			return err
+		})
+	}
+	never := func() bool { return false }
+	// Ten aborts exhausted the original budget.
+	if err = abort(t.Context(), "40001", func() bool { return attempts == 12 }); err != nil || attempts != 12 {
+		t.Fatal(attempts, err)
+	}
+	if err = abort(t.Context(), "40P01", never); err == nil || !strings.Contains(err.Error(), "database busy") || attempts != maxRetries+1 {
+		t.Fatal(attempts, err)
+	}
+	if err = abort(t.Context(), "23505", never); err == nil || attempts != 1 {
+		t.Fatal(attempts, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err = abort(ctx, "40001", func() bool {
+		if attempts == 3 {
+			cancel()
+		}
+		return false
+	}); !errors.Is(err, context.Canceled) || attempts != 3 {
+		t.Fatal(attempts, err)
 	}
 }

@@ -47,7 +47,7 @@ jobs:
       - name: Bootstrap isolated synthetic database
         env:
           PGPASSWORD: local_ci
-        run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql
+        run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql -f db/002_cursor_expiry.sql
       - run: mise exec -- make ci
       - name: Reproduce Payout 17 on a fresh database
         run: mise exec -- make demo
@@ -59,6 +59,8 @@ jobs:
         run: |
           git merge-base --is-ancestor HEAD origin/main
           mise exec -- ./scripts/package.sh "$GITHUB_REF_NAME"
+      - name: Install the Linux archive and recover Payout 17
+        run: ./scripts/demo.sh dist/*/alnico_*_linux_amd64.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:

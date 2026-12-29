@@ -34,20 +34,44 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 	out := Evidence{Observations: []Observation{}}
 	err := e.DB.Within(ctx, true, func(tx pgx.Tx) error {
 		var p Plan
-		var count int
-		if err := tx.QueryRow(ctx, `select plan,(select count(*) from alnico.pages where run_id=$1)
- from alnico.runs where id=$1`, id).Scan(&p, &count); err != nil {
+		var expired bool
+		if err := tx.QueryRow(ctx, "select plan,cursor_expired from alnico.runs where id=$1", id).Scan(&p, &expired); err != nil {
 			return err
 		}
-		if p.Query.Scope != e.DB.Scope || p.Digest != p.digest() || p.ID != id || len(p.Pages) == 0 || count > len(p.Pages) {
+		if p.Query.Scope != e.DB.Scope || p.Digest != p.digest() || p.ID != id || len(p.Pages) == 0 {
 			return errors.New("invalid run evidence")
 		}
-		out.Report = p.report(count)
-		rows, err := tx.Query(ctx, `select distinct on (o.record_id,o.revision) o.payload
- from alnico.pages as p
- cross join lateral jsonb_array_elements(p.result->'actions') as d
- join alnico.observations as o on o.scope=p.scope and o.record_id=d->>'record_id' and o.revision=d->>'revision'
- where p.run_id=$1 order by o.record_id,o.revision`, id)
+		count, _, err := progress(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if expired {
+			out.Report = p.expiredReport(count)
+		} else {
+			out.Report = p.report(count)
+		}
+		// progress has matched these pages to the committed ones. Look up their
+		// exact revisions, including conflicts, instead of scanning history.
+		var ids, revisions []string
+		seen := map[[2]string]bool{}
+		for _, page := range p.Pages[:count] {
+			for _, d := range page.Actions {
+				for _, rev := range append([]string{d.Revision}, d.Conflicting...) {
+					if key := [2]string{d.ID, rev}; !seen[key] {
+						seen[key] = true
+						ids, revisions = append(ids, d.ID), append(revisions, rev)
+					}
+				}
+			}
+		}
+		// LIMIT keeps one unique-index lookup per revision at any export size.
+		rows, err := tx.Query(ctx, `select o.payload
+			from unnest($1::text[], $2::text[]) w(record_id, revision)
+			left join lateral (
+				select payload from alnico.observations
+				where record_id = w.record_id and revision = w.revision limit 1
+			) o on true
+			order by w.record_id, w.revision`, ids, revisions)
 		if err != nil {
 			return err
 		}
@@ -57,7 +81,7 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 			if err := rows.Scan(&o); err != nil {
 				return err
 			}
-			if o.Scope != e.DB.Scope || hash(o.Refund) != o.Revision {
+			if o.Scope != e.DB.Scope || (o.RevisionKey() != o.Revision && contract.Digest(o.Refund) != o.Revision) {
 				return errors.New("invalid stored observation")
 			}
 			out.Observations = append(out.Observations, o)

@@ -3,6 +3,7 @@ package contract
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,4 +126,13 @@ func (r Record) Validate(s Scope) error {
 		return errors.New("currency: synthetic profile requires USD")
 	}
 	return nil
+}
+
+// All inputs are validated JSON values with deterministic struct encodings.
+func Digest(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
 }

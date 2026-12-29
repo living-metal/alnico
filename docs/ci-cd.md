@@ -2,7 +2,7 @@
 
 ## Checks before merge
 
-[CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main` or `epic/**`, `v*` tag pushes and manual runs. **Verify Alnico** installs the locked toolchain and runs `make ci`. This checks module tidiness and integrity, formatting, Go lint, race tests, a build and version smoke test, tool locks, workflow and shell lint, known Go vulnerabilities and committed secrets. It also builds four archives. CI uses no provider credentials.
+[CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main` or `epic/**`, `v*` tag pushes and manual runs. **Verify Alnico** installs the locked toolchain and runs `make ci`. This checks module tidiness and integrity, formatting, Go lint, race tests, a build and version smoke test, tool locks, workflow and shell lint, known Go vulnerabilities and committed secrets. It also builds four archives and runs Payout 17 from the extracted Linux amd64 archive against a fresh database. CI uses no provider credentials.
 
 [PR Conventions](../.github/workflows/pr-conventions.yml) checks the title and source branch on open, edit, update, reopen and ready for review. Pass metadata as quoted arguments. Treat titles and branch names as untrusted input.
 

@@ -24,14 +24,16 @@ const usage = "Usage: alnico [help|version|sync|export]"
 var errUsage = errors.New("invalid command or flags")
 var errPartial = errors.New("partial: inspect coverage and conflicts")
 
-func input(path string) ([]byte, error) {
+const maxInventory = 64 << 20
+
+func input(path string, limit int) ([]byte, error) {
 	f, err := os.Open(path) // #nosec G304 -- explicit local operator file
 	if err != nil {
 		return nil, errors.New("cannot open input file")
 	}
 	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, syncer.MaxPlan+1))
-	if err != nil || len(b) > syncer.MaxPlan {
+	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil || len(b) > limit {
 		return nil, errors.New("unreadable or oversized input")
 	}
 	return b, nil
@@ -63,15 +65,29 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	resume := flags.String("resume", "", "")
 	planPath := flags.String("plan", "", "")
 	digest := flags.String("expect-digest", "", "")
+	previous := flags.String("rescan-of", "", "")
 	preview := flags.Bool("preview", false, "")
 	request := flags.String("request", "", "")
 	inventoryPath := flags.String("inventory", "", "")
 	planOut := flags.String("plan-out", "", "")
-	dir := flags.String("provider-dir", "testdata/payout-17/provider", "")
+	dir := flags.String("provider-dir", "", "")
 	asOf := flags.String("as-of", "", "")
 	deny := flags.String("deny-until", "", "")
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errUsage
+	}
+	// An unset shell variable must not silently disable inventory or rescan checks.
+	var empty string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" {
+			empty = f.Name
+		}
+	})
+	if empty != "" {
+		return fmt.Errorf("--%s requires a non-empty value", empty)
+	}
+	if *dir == "" {
+		return errors.New("--provider-dir required: select the synthetic snapshot explicitly")
 	}
 	scope, err := scopeFromEnv()
 	if err != nil {
@@ -83,7 +99,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 		if *request == "" || *planOut == "" || *apply != "" || *resume != "" || *planPath != "" || *digest != "" {
 			return errUsage
 		}
-		b, err := input(*request)
+		b, err := input(*request, syncer.MaxPlan)
 		if err != nil {
 			return err
 		}
@@ -92,7 +108,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	} else {
-		if *request != "" || *planOut != "" {
+		if *previous != "" || *request != "" || *planOut != "" {
 			return errUsage
 		}
 		switch {
@@ -102,7 +118,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 		default:
 			return errUsage
 		}
-		b, err := input(*planPath)
+		b, err := input(*planPath, syncer.MaxPlan)
 		if err != nil {
 			return err
 		}
@@ -116,7 +132,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var inv *inventory.File
 	if *inventoryPath != "" {
-		raw, err := input(*inventoryPath)
+		raw, err := input(*inventoryPath, maxInventory)
 		if err != nil {
 			return err
 		}
@@ -164,7 +180,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return nil
 	}
-	p, err := e.Preview(ctx, q)
+	p, err := e.PreviewRescan(ctx, q, *previous)
 	if err != nil {
 		return err
 	}
@@ -183,17 +199,8 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	if _, err = fmt.Fprintln(out, string(data)); err != nil {
 		return err
 	}
-	for _, page := range p.Pages {
-		for _, action := range page.Actions {
-			if action.Write == "conflict" {
-				return errPartial
-			}
-		}
-	}
-	for _, interval := range p.Coverage {
-		if interval.Status != "covered" {
-			return errPartial
-		}
+	if p.Partial() {
+		return errPartial
 	}
 	return nil
 }
