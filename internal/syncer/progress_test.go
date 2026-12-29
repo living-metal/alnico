@@ -46,23 +46,7 @@ func TestUnknownCommit(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			config := e.DB.Conn.Config()
-			dial := config.DialFunc
-			var wire *interruptedConn
-			config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				conn, err := dial(ctx, network, addr)
-				if err != nil {
-					return nil, err
-				}
-				wire = &interruptedConn{Conn: conn}
-				return wire, nil
-			}
-			client := e
-			client.DB.Conn, err = pgx.ConnectConfig(ctx, config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = client.DB.Conn.Close(ctx) }()
+			client, wire := faultClient(t, e)
 			commits := 0
 			partial, err := client.apply(ctx, p, p.Digest, "", func(at string) {
 				if at != "before" {
@@ -163,6 +147,11 @@ func TestExpiredCursorRequiresNewPreview(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	narrow := q
+	narrow.End.Time = narrow.End.Add(-time.Hour)
+	if _, err = e.PreviewRescan(ctx, narrow, p.ID); err == nil {
+		t.Fatal("accepted truncated end")
+	}
+	narrow = q
 	narrow.Start.Time = narrow.Start.Add(time.Hour)
 	if _, err = e.PreviewRescan(ctx, narrow, p.ID); err == nil {
 		t.Fatal("accepted omitted gap")
@@ -177,6 +166,12 @@ func TestExpiredCursorRequiresNewPreview(t *testing.T) {
 	if err != nil || !r.Complete || r.Imports != 1 || r.Repeats != 1 || r.Coverage[len(r.Coverage)-1].Status != "unknown" {
 		t.Fatal(r, err)
 	}
+	if err = e.expire(ctx, next.ID, r.Pages-1); !errors.Is(err, ErrStale) {
+		t.Fatal("expired a run that advanced", err)
+	}
+	if _, err = e.Apply(ctx, next, "", next.ID); err != nil {
+		t.Fatal(err)
+	}
 	old, err := e.Export(ctx, p.ID)
 	if err != nil || !reflect.DeepEqual(old.Report, expired) || len(old.Observations) != 1 || old.Report.Coverage[0].Status != "unknown" {
 		t.Fatal(old, err)
@@ -190,7 +185,7 @@ func TestRejectInconsistentProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = e.start(ctx, p, false); err != nil {
+	if _, _, err = e.start(ctx, p, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a damaged committed record. It cannot certify a page just
@@ -208,5 +203,65 @@ func TestRejectInconsistentProgress(t *testing.T) {
 	}
 	if _, err = e.Export(ctx, p.ID); err == nil {
 		t.Fatal("exported damaged progress")
+	}
+}
+
+func faultClient(t *testing.T, e Engine) (Engine, *interruptedConn) {
+	t.Helper()
+	config := e.DB.Conn.Config()
+	dial := config.DialFunc
+	var wire *interruptedConn
+	config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		wire = &interruptedConn{Conn: conn}
+		return wire, nil
+	}
+	client := e
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	client.DB.Conn = conn
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+
+	return client, wire
+}
+
+func TestUnknownRunCreation(t *testing.T) {
+	for _, point := range []string{"before", "lost reply"} {
+		t.Run(point, func(t *testing.T) {
+			ctx := t.Context()
+			e, q, _ := setup(t)
+			p, err := e.Preview(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, wire := faultClient(t, e)
+			r, err := client.apply(ctx, p, p.Digest, "", func(at string) {
+				if at == "created" {
+					if point == "before" {
+						_ = wire.Close()
+					} else {
+						wire.loseReply.Store(true)
+					}
+				}
+			})
+			if !errors.Is(err, ErrStartUncertain) || !r.CommitUnknown || r.ID != p.ID || !strings.Contains(r.Next, "--apply") || r.Pages != 0 || r.Checkpoint != 14 {
+				t.Fatal(r, err)
+			}
+			_, err = e.Export(ctx, p.ID)
+			if (point == "before" && !errors.Is(err, pgx.ErrNoRows)) || (point == "lost reply" && err != nil) {
+				t.Fatal(point, err)
+			}
+			for range 2 {
+				r, err = e.Apply(ctx, p, p.Digest, "")
+				if err != nil || r.ID != p.ID || r.Checkpoint != 15 || r.Imports != 1 || r.CommitUnknown {
+					t.Fatal(r, err)
+				}
+			}
+		})
 	}
 }

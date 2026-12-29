@@ -100,10 +100,11 @@ type Observation struct {
 
 // The plan ID is the run ID, known to the caller even if the first response
 // is lost. Only apply with an independent digest can create a run.
-func (e Engine) start(ctx context.Context, p Plan, resume bool) (int, string, error) {
+func (e Engine) start(ctx context.Context, p Plan, resume bool, hook func(string)) (int, string, error) {
 	var cursor string
 	var n int
 	err := e.DB.Within(ctx, false, func(tx pgx.Tx) error {
+		n, cursor = 0, ""
 		var digest string
 		var expired bool
 		err := tx.QueryRow(ctx, "select digest,cursor_expired from alnico.runs where id=$1", p.ID).Scan(&digest, &expired)
@@ -116,6 +117,9 @@ func (e Engine) start(ctx context.Context, p Plan, resume bool) (int, string, er
 				return ErrStale
 			}
 			_, err = tx.Exec(ctx, "insert into alnico.runs(id,digest,plan) values($1,$2,$3)", p.ID, p.Digest, p)
+			if err == nil && hook != nil {
+				hook("created")
+			}
 			return err
 		}
 		if err != nil {
@@ -147,11 +151,17 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 	if err := e.Check(p, approved); err != nil {
 		return Report{}, err
 	}
-	n, cursor, err := e.start(ctx, p, resume != "")
+	n, cursor, err := e.start(ctx, p, resume != "", hook)
 	if errors.Is(err, provider.ErrCursor) {
 		return p.expiredReport(n), err
 	}
 	if err != nil {
+		if e.DB.Conn.IsClosed() {
+			if resume == "" {
+				return p.uncertain(n, ErrStartUncertain)
+			}
+			return p.uncertain(n, ErrUncertain)
+		}
 		return Report{}, err
 	}
 	for n < len(p.Pages) {
@@ -174,6 +184,10 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 		}
 		// Never expand reviewed coverage as the source clock advances.
 		page.AsOf = want.AsOf
+		ids := make([]string, len(page.Records))
+		for i, r := range page.Records {
+			ids[i] = r.ID
+		}
 		err = e.DB.Within(ctx, false, func(tx pgx.Tx) error {
 			var expired bool
 			if err := tx.QueryRow(ctx, "select cursor_expired from alnico.runs where id=$1 for update", p.ID).Scan(&expired); err != nil {
@@ -182,7 +196,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			if expired {
 				return provider.ErrCursor
 			}
-			idx, err := store.Index(ctx, tx)
+			idx, err := store.Index(ctx, tx, ids)
 			if err != nil {
 				return err
 			}
@@ -215,10 +229,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 		})
 		if err != nil {
 			if e.DB.Conn.IsClosed() {
-				r := p.report(n)
-				r.CommitUnknown = true
-				r.Next = ErrUncertain.Error()
-				return r, ErrUncertain
+				return p.uncertain(n, ErrUncertain)
 			}
 			if errors.Is(err, provider.ErrCursor) {
 				return p.expiredReport(n), err
@@ -226,7 +237,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			// A concurrent write can invalidate the reviewed effects even
 			// when it advances a different window's checkpoint.
 			var pg *pgconn.PgError
-			if errors.Is(err, store.ErrStale) || (errors.As(err, &pg) && (pg.Code == "40001" || pg.Code == "23505" || pg.Code == "40P01")) {
+			if errors.Is(err, store.ErrStale) || (errors.As(err, &pg) && pg.Code == "23505") {
 				err = ErrStale
 			}
 			if errors.Is(err, ErrStale) {

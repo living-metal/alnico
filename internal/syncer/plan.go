@@ -136,7 +136,7 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 		if err != nil {
 			return err
 		}
-		idx, err = store.Index(ctx, tx)
+		idx, err = store.Index(ctx, tx, nil)
 		return err
 	})
 	if err != nil {

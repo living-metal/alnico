@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/recovery"
@@ -17,6 +19,8 @@ type DB struct {
 	Scope contract.Scope
 }
 
+// Within retries only writes that PostgreSQL explicitly rolled back. The
+// callback may run again and must keep all effects inside the transaction.
 func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) error {
 	if err := d.Scope.Validate(); err != nil {
 		return err
@@ -25,7 +29,7 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 	if readOnly {
 		opts.AccessMode = pgx.ReadOnly
 	}
-	return pgx.BeginTxFunc(ctx, d.Conn, opts, func(tx pgx.Tx) error {
+	run := func(tx pgx.Tx) error {
 		b, err := json.Marshal(d.Scope)
 		if err != nil {
 			return err
@@ -45,11 +49,34 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 			return errors.New("row security inactive: connect as alnico_app")
 		}
 		return fn(tx)
-	})
+	}
+	for attempt := 0; ; attempt++ {
+		err := pgx.BeginTxFunc(ctx, d.Conn, opts, run)
+		var pg *pgconn.PgError
+		if readOnly || !errors.As(err, &pg) || (pg.Code != "40001" && pg.Code != "40P01") {
+			return err
+		}
+		if attempt == 9 {
+			return errors.New("database busy: retry with the same approval")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Millisecond << min(attempt, 6)):
+		}
+	}
 }
 
-func Index(ctx context.Context, tx pgx.Tx) (recovery.Index, error) {
-	rows, err := tx.Query(ctx, "select record_id,revision,action,coalesce((payload->>'provider_revision')::bigint,0) from alnico.observations")
+// A nil filter loads a preview snapshot. Apply only needs the current page.
+func Index(ctx context.Context, tx pgx.Tx, ids []string) (recovery.Index, error) {
+	const query = `select record_id,revision,action,coalesce((payload->>'provider_revision')::bigint,0) from alnico.observations`
+	var rows pgx.Rows
+	var err error
+	if ids == nil {
+		rows, err = tx.Query(ctx, query)
+	} else {
+		rows, err = tx.Query(ctx, query+" where record_id = any($1)", ids)
+	}
 	if err != nil {
 		return nil, err
 	}

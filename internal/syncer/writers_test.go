@@ -41,8 +41,10 @@ func TestCompetingWriters(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
+				waited := false
 				r, err := b.apply(ctx, right, right.Digest, "", func(point string) {
-					if point == "validated" {
+					if point == "validated" && !waited {
+						waited = true
 						close(ready)
 						select {
 						case <-release:
@@ -144,5 +146,67 @@ func TestScopeDimensions(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestIndependentWriters(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	const clients = 12
+	start := make(chan struct{})
+	done := make(chan error, clients)
+	for range clients {
+		e, q, _ := setup(t)
+		p, err := e.Preview(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			select {
+			case <-ctx.Done():
+				done <- ctx.Err()
+				return
+			case <-start:
+			}
+			r, err := e.Apply(ctx, p, p.Digest, "")
+			if err == nil && (!r.Complete || r.Imports != 1 || r.Checkpoint != 15 || r.Query.Scope != q.Scope) {
+				err = errors.New("incorrect isolated import")
+			}
+			done <- err
+		}()
+	}
+	close(start)
+	for range clients {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestRetryRollbackAndPageFilter(t *testing.T) {
+	e, q, src := setup(t)
+	ctx := t.Context()
+	extra := src.Records[0]
+	extra.ID = "other"
+	src.Records = append(src.Records, extra)
+	scan(ctx, t, e, q)
+	attempts := 0
+	err := e.DB.Within(ctx, false, func(tx pgx.Tx) error {
+		attempts++
+		if err := store.Advance(ctx, tx, queryKey(q), 15); err != nil {
+			return err
+		}
+		if attempts == 1 {
+			_, err := tx.Exec(ctx, `do $$ begin raise exception 'retry' using errcode = '40001'; end $$`)
+			return err
+		}
+		idx, err := store.Index(ctx, tx, []string{"rf_018"})
+		if err == nil && (len(idx) != 1 || len(idx["rf_018"]) != 1) {
+			t.Fatal(idx)
+		}
+		return err
+	})
+	if err != nil || attempts != 2 {
+		t.Fatal(attempts, err)
 	}
 }

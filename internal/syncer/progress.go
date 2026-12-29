@@ -8,6 +8,14 @@ import (
 )
 
 var ErrUncertain = errors.New("commit outcome unknown: reconnect and resume with the original plan to verify progress")
+var ErrStartUncertain = errors.New("run creation uncertain: reconnect and repeat --apply with the original plan and approval digest")
+
+func (p Plan) uncertain(n int, err error) (Report, error) {
+	r := p.report(n)
+	r.CommitUnknown = true
+	r.Next = err.Error()
+	return r, err
+}
 
 // Reconstruct only a contiguous, verified prefix. Each committed result
 // must equal its approved actions and bind the stored continuation. Reports
