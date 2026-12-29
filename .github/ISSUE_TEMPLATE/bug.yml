@@ -1,0 +1,20 @@
+name: Bug report
+description: Report a reproducible failure using synthetic data.
+body:
+  - type: markdown
+    attributes:
+      value: "Report vulnerabilities privately. Keep credentials, cursor values and customer records out of issues."
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the Alnico version, platform and a minimal synthetic example.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Expected and observed results
+      description: For recovery bugs, include the last safe checkpoint label, counts and any gaps.
+    validations:
+      required: true
