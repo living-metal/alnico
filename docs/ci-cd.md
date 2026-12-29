@@ -2,13 +2,13 @@
 
 ## Checks before merge
 
-[CI](../.github/workflows/ci.yml) runs on pull requests to `main`, pushes to `main`, `v*` tag pushes and manual runs. **Verify Alnico** installs the locked toolchain and runs `make ci`. This checks module tidiness and integrity, formatting, Go lint, race tests, a build and version smoke test, tool locks, workflow and shell lint, known Go vulnerabilities and committed secrets. It also builds four archives. CI uses no provider credentials.
+[CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main` or `epic/**`, `v*` tag pushes and manual runs. **Verify Alnico** installs the locked toolchain and runs `make ci`. This checks module tidiness and integrity, formatting, Go lint, race tests, a build and version smoke test, tool locks, workflow and shell lint, known Go vulnerabilities and committed secrets. It also builds four archives. CI uses no provider credentials.
 
 [PR Conventions](../.github/workflows/pr-conventions.yml) checks the title and source branch on open, edit, update, reopen and ready for review. Pass metadata as quoted arguments. Treat titles and branch names as untrusted input.
 
 Both checks have read-only repository access. Pin actions by full commit SHA. Dependabot groups weekly Actions updates and Go minor and patch updates. Keep the [main ruleset](../.github/rulesets/main.json) in sync with job names. When renaming a required check, run both names until the replacement has passed and the live rule has switched.
 
-The scaffold tests CLI behavior and packaging. Add PostgreSQL and synthetic HTTP tests with the first storage and reader changes. Exercise preview, rollback, resume, duplicate pages, cross-account isolation and incomplete windows before claiming recovery support.
+CI provisions PostgreSQL 16, applies the bootstrap SQL and requires integration tests under the application role. Locally, run `mise exec -- make demo` with Docker or set `ALNICO_TEST_DATABASE_URL` to an isolated, initialized application database and run `ALNICO_REQUIRE_DB=1 mise exec -- make ci`. Tests write data under random test scopes. Without either variable, database tests skip locally. Synthetic HTTP tests use loopback only.
 
 ## Rehearse and release
 

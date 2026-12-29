@@ -1,0 +1,81 @@
+// Package inventory reads a caller-supplied inventory. A nil file means initial import.
+package inventory
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/living-metal/alnico/internal/contract"
+)
+
+type Row struct {
+	contract.Record
+	Source        string `json:"source"`
+	EventID       string `json:"provider_event_id,omitempty"`
+	ObservationID string `json:"observation_id,omitempty"`
+}
+type File struct {
+	Version  string           `json:"schema_version"`
+	Scope    contract.Scope   `json:"scope"`
+	Captured contract.Instant `json:"captured_at"`
+	Coverage struct {
+		contract.Window
+		Resource string `json:"resource"`
+		Status   string `json:"status"`
+	} `json:"coverage"`
+	Rows []Row `json:"rows"`
+}
+
+func Parse(data []byte, s contract.Scope) (*File, error) {
+	if data == nil {
+		return nil, nil
+	}
+	var f File
+	if err := contract.Decode(data, &f); err != nil {
+		return nil, err
+	}
+	if f.Version != "inventory/1" {
+		return nil, errors.New("schema_version: unsupported inventory")
+	}
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	if f.Scope != s {
+		return nil, errors.New("scope: inventory mismatch")
+	}
+	if f.Captured.IsZero() {
+		return nil, errors.New("captured_at: required")
+	}
+	if err := f.Coverage.Validate(); err != nil {
+		return nil, fmt.Errorf("coverage.%w", err)
+	}
+	if f.Coverage.Resource != "refund" || (f.Coverage.Status != "complete" && f.Coverage.Status != "incomplete") {
+		return nil, errors.New("coverage: invalid resource or status")
+	}
+	if f.Rows == nil {
+		return nil, errors.New("rows: expected array")
+	}
+	seen := map[string]Row{}
+	for i, r := range f.Rows {
+		if err := r.Validate(s); err != nil {
+			return nil, fmt.Errorf("rows[%d].%w", i, err)
+		}
+		switch r.Source {
+		case "webhook":
+			if strings.TrimSpace(r.EventID) == "" {
+				return nil, fmt.Errorf("rows[%d].provider_event_id: required", i)
+			}
+		case "provider_api", "fee_file":
+		default:
+			return nil, fmt.Errorf("rows[%d].source: unsupported", i)
+		}
+		if r.ObservationID != "" {
+			if prev, ok := seen[r.ObservationID]; ok && (prev.ID != r.ID || prev.Kind != r.Kind || prev.Source != r.Source || prev.EventID != r.EventID || *prev.Amount != *r.Amount) {
+				return nil, fmt.Errorf("rows[%d].observation_id: conflicting reuse", i)
+			}
+			seen[r.ObservationID] = r
+		}
+	}
+	return &f, nil
+}

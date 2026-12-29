@@ -39,3 +39,7 @@ ci: lint test-race build automation
 
 snapshot:
 	./scripts/package.sh snapshot
+
+.PHONY: demo
+demo: build
+	./scripts/demo.sh

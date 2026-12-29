@@ -2,10 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'epic/**']
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [main, 'epic/**']
   workflow_dispatch:
 
 permissions: {}
@@ -19,6 +19,20 @@ jobs:
     name: Verify Alnico
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local_ci
+          POSTGRES_DB: alnico
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d alnico"
+          --health-interval=3s --health-timeout=3s --health-retries=15
+    env:
+      ALNICO_REQUIRE_DB: "1"
+      ALNICO_TEST_DATABASE_URL: postgres://alnico_app:alnico_ci@127.0.0.1:5432/alnico?sslmode=disable
     permissions:
       contents: read
     steps:
@@ -30,7 +44,13 @@ jobs:
         with:
           version: '2026.12.21'
           install_args: --locked
+      - name: Bootstrap isolated synthetic database
+        env:
+          PGPASSWORD: local_ci
+        run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql
       - run: mise exec -- make ci
+      - name: Reproduce Payout 17 on a fresh database
+        run: mise exec -- make demo
       - name: Rehearse packaging
         if: github.event_name != 'push' || github.ref_type != 'tag'
         run: mise exec -- make snapshot

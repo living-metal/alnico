@@ -1,0 +1,154 @@
+// Package syncer coordinates synthetic refund scans and reviewed page writes.
+package syncer
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/inventory"
+	"github.com/living-metal/alnico/internal/provider"
+	"github.com/living-metal/alnico/internal/recovery"
+	"github.com/living-metal/alnico/internal/store"
+)
+
+const MaxPlan = 4 << 20
+const profile = "synthetic-refunds/1"
+
+var ErrStale = errors.New("stale plan: preview again")
+
+type Engine struct {
+	DB        store.DB
+	Inventory *inventory.File
+	Read      provider.Reader
+}
+
+type Plan struct {
+	ID          string              `json:"plan_id"`
+	Version     string              `json:"version"`
+	Connector   string              `json:"connector"`
+	Query       contract.Request    `json:"query"`
+	Inventory   string              `json:"inventory"`
+	Checkpoint  int64               `json:"checkpoint"`
+	Pages       []Summary           `json:"pages"`
+	Coverage    []recovery.Interval `json:"coverage"`
+	Unconfirmed []string            `json:"unconfirmed"`
+	Digest      string              `json:"digest"`
+}
+type Summary struct {
+	From    contract.Instant    `json:"available_from"`
+	AsOf    contract.Instant    `json:"as_of"`
+	Actions []recovery.Decision `json:"actions"`
+	Digest  string              `json:"digest"`
+}
+
+// All inputs are validated JSON values with deterministic struct encodings.
+func hash(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+func queryKey(q contract.Request) string { return profile + "/" + hash(q) }
+func (e Engine) fingerprint() string {
+	if e.Inventory == nil {
+		return "omitted"
+	}
+	return hash(e.Inventory)
+}
+func (p Plan) digest() string { p.Digest = ""; return hash(p) }
+
+func (e Engine) Check(p Plan, approved string) error {
+	if p.ID == "" || p.Version != "plan/1" || p.Connector != profile || len(p.Pages) == 0 || p.Checkpoint < 0 ||
+		p.Query.Scope != e.DB.Scope || p.Query.Validate() != nil || p.Inventory != e.fingerprint() ||
+		approved == "" || approved != p.Digest || approved != p.digest() {
+		return ErrStale
+	}
+	return nil
+}
+
+func (e Engine) summarize(page provider.Page, idx recovery.Index) Summary {
+	s := Summary{From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
+	for _, r := range page.Records {
+		s.Actions = append(s.Actions, idx.Decide(e.Inventory, r.Record, hash(r)))
+	}
+	// Bind continuation without persisting the cursor in the review file.
+	s.Digest = hash(struct {
+		Summary Summary
+		Next    string
+	}{s, page.Next})
+	return s
+}
+
+func (e Engine) Preview(ctx context.Context, q contract.Request) (Plan, error) {
+	if err := q.Validate(); err != nil {
+		return Plan{}, err
+	}
+	if q.Scope != e.DB.Scope || (e.Inventory != nil && e.Inventory.Scope != q.Scope) {
+		return Plan{}, errors.New("scope mismatch")
+	}
+	p := Plan{ID: rand.Text(), Version: "plan/1", Connector: profile, Query: q, Inventory: e.fingerprint()}
+	var idx recovery.Index
+	err := e.DB.Within(ctx, true, func(tx pgx.Tx) error {
+		var err error
+		p.Checkpoint, err = store.Revision(ctx, tx, queryKey(q))
+		if err != nil {
+			return err
+		}
+		idx, err = store.Index(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return Plan{}, err
+	}
+	cursor := ""
+	visited := map[string]bool{}
+	var actions []recovery.Decision
+	size := 0
+	for {
+		if visited[cursor] || len(visited) >= 1000 {
+			return Plan{}, errors.New("cyclic or excessive pagination")
+		}
+		visited[cursor] = true
+		page, err := e.Read(ctx, q, cursor)
+		if err != nil {
+			return Plan{}, err
+		}
+		if err = page.Validate(q); err != nil {
+			return Plan{}, err
+		}
+		if len(p.Pages) > 0 && (!page.From.Equal(p.Pages[0].From.Time) || !page.AsOf.Equal(p.Pages[0].AsOf.Time)) {
+			return Plan{}, ErrStale
+		}
+		summary := e.summarize(page, idx)
+		b, err := json.Marshal(summary)
+		if err != nil {
+			return Plan{}, err
+		}
+		size += len(b)
+		if size > MaxPlan {
+			return Plan{}, errors.New("plan too large: narrow the window")
+		}
+		actions = append(actions, summary.Actions...)
+		p.Pages = append(p.Pages, summary)
+		cursor = page.Next
+		if cursor == "" {
+			p.Coverage = recovery.Coverage(q.Window, page.From, page.AsOf, true)
+			break
+		}
+	}
+	p.Unconfirmed = recovery.Unconfirmed(e.Inventory, actions)
+	p.Digest = p.digest()
+	b, err := json.Marshal(p)
+	if err != nil || len(b)+1 > MaxPlan {
+		return Plan{}, errors.New("plan too large: narrow the window")
+	}
+	return p, nil
+}

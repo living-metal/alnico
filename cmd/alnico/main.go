@@ -1,10 +1,14 @@
-// Command alnico exposes build information for the provider sync CLI.
+// Command alnico previews, imports and exports synthetic refund observations.
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -17,9 +21,26 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	const usage = "Usage: alnico [help|version]"
 	var err error
 	switch {
+	case len(args) > 0 && (args[0] == "sync" || args[0] == "export"):
+		ctx := context.Background()
+		if args[0] == "export" {
+			err = exportCommand(ctx, args[1:], stdout)
+		} else {
+			err = syncCommand(ctx, args[1:], stdout)
+		}
+		if err != nil {
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) {
+				err = errors.New("database transaction failed")
+			}
+			_, _ = fmt.Fprintln(stderr, err)
+			if errors.Is(err, errPartial) {
+				return 3
+			}
+			return 2
+		}
 	case len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h"):
 		_, err = fmt.Fprintln(stdout, usage)
 	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):

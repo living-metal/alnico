@@ -36,3 +36,7 @@ Use `mise exec -- make fmt` to format Go code. Set the Go version in `go.mod` an
 - Use non-negative integer minor units with currency. Never match by amount alone or across currencies.
 
 See [CI and releases](docs/ci-cd.md) for what runs on GitHub.
+
+## Epic branches
+
+For a release epic, branch each task from the latest `epic/vX.Y.Z`. Run the checks and merge completed task branches into the epic. CI runs on pushes and pull requests to `epic/**`. Open one reviewed PR from the epic to `main` with closing references for completed issues. Leave the merge to the maintainer.

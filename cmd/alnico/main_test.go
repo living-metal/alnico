@@ -6,7 +6,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	const usage = "Usage: alnico [help|version]\n"
+	const usage = "Usage: alnico [help|version|sync|export]\n"
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -17,7 +17,7 @@ func TestRun(t *testing.T) {
 		{"no args", nil, 0, usage, ""},
 		{"help", []string{"help"}, 0, usage, ""},
 		{"version", []string{"--version"}, 0, "alnico dev (unknown)\n", ""},
-		{"unknown command", []string{"sync", "--cursor=private"}, 2, "", usage},
+		{"unknown command", []string{"invalid", "--cursor=private"}, 2, "", usage},
 		{"unexpected argument", []string{"version", "private"}, 2, "", usage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -27,5 +27,14 @@ func TestRun(t *testing.T) {
 				t.Fatalf("got exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
 			}
 		})
+	}
+}
+
+func TestPreviewRejectsMixedScopeBeforeConnecting(t *testing.T) {
+	t.Setenv("ALNICO_SCOPE", `{"tenant_id":"tenant_demo","environment":"test","provider":"synthetic","account_id":"other"}`)
+	var out, diag bytes.Buffer
+	code := run([]string{"sync", "--preview", "--request", "../../testdata/payout-17/request.json", "--plan-out", "unused"}, &out, &diag)
+	if code == 0 || !bytes.Contains(diag.Bytes(), []byte("scope mismatch")) || out.Len() != 0 {
+		t.Fatal(code, out.String(), diag.String())
 	}
 }
