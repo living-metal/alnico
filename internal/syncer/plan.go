@@ -30,6 +30,7 @@ type Engine struct {
 }
 
 type Plan struct {
+	RescanOf    string              `json:"rescan_of,omitempty"`
 	ID          string              `json:"plan_id"`
 	Version     string              `json:"version"`
 	Connector   string              `json:"connector"`
@@ -90,23 +91,46 @@ func (e Engine) summarize(page provider.Page, idx recovery.Index) Summary {
 		}
 	}
 	// Bind continuation without persisting the cursor in the review file.
-	s.Digest = hash(struct {
-		Summary Summary
-		Next    string
-	}{s, page.Next})
+	s.Digest = s.digest(page.Next)
 	return s
 }
 
+func (s Summary) digest(cursor string) string {
+	s.Digest = ""
+	return hash(struct {
+		Summary Summary
+		Next    string
+	}{s, cursor})
+}
+
 func (e Engine) Preview(ctx context.Context, q contract.Request) (Plan, error) {
+	return e.PreviewRescan(ctx, q, "")
+}
+
+// PreviewRescan starts at the beginning of a new window. An expired page
+// gives no narrower time guarantee, so overlap the entire unproven window.
+func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous string) (Plan, error) {
 	if err := q.Validate(); err != nil {
 		return Plan{}, err
 	}
 	if q.Scope != e.DB.Scope || (e.Inventory != nil && e.Inventory.Scope != q.Scope) {
 		return Plan{}, errors.New("scope mismatch")
 	}
-	p := Plan{ID: rand.Text(), Version: "plan/1", Connector: profile, Query: q, Inventory: e.fingerprint()}
+	p := Plan{RescanOf: previous, ID: rand.Text(), Version: "plan/1", Connector: profile, Query: q, Inventory: e.fingerprint()}
 	var idx recovery.Index
 	err := e.DB.Within(ctx, true, func(tx pgx.Tx) error {
+		if previous != "" {
+			var old Plan
+			if err := tx.QueryRow(ctx, "select plan from alnico.runs where id=$1 and cursor_expired", previous).Scan(&old); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errors.New("expected an expired run in this scope")
+				}
+				return err
+			}
+			if old.Query.Scope != q.Scope || old.Query.Resource != q.Resource || old.Query.TimeField != q.TimeField || q.Start.After(old.Query.Start.Time) || q.End.Before(old.Query.End.Time) {
+				return errors.New("rescan must include the entire expired window")
+			}
+		}
 		var err error
 		p.Checkpoint, err = store.Revision(ctx, tx, queryKey(q))
 		if err != nil {

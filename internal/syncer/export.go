@@ -34,15 +34,22 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 	out := Evidence{Observations: []Observation{}}
 	err := e.DB.Within(ctx, true, func(tx pgx.Tx) error {
 		var p Plan
-		var count int
-		if err := tx.QueryRow(ctx, `select plan,(select count(*) from alnico.pages where run_id=$1)
- from alnico.runs where id=$1`, id).Scan(&p, &count); err != nil {
+		var expired bool
+		if err := tx.QueryRow(ctx, "select plan,cursor_expired from alnico.runs where id=$1", id).Scan(&p, &expired); err != nil {
 			return err
 		}
-		if p.Query.Scope != e.DB.Scope || p.Digest != p.digest() || p.ID != id || len(p.Pages) == 0 || count > len(p.Pages) {
+		if p.Query.Scope != e.DB.Scope || p.Digest != p.digest() || p.ID != id || len(p.Pages) == 0 {
 			return errors.New("invalid run evidence")
 		}
-		out.Report = p.report(count)
+		count, _, err := progress(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if expired {
+			out.Report = p.expiredReport(count)
+		} else {
+			out.Report = p.report(count)
+		}
 		rows, err := tx.Query(ctx, `select distinct on (o.record_id,o.revision) o.payload
  from alnico.pages as p
  cross join lateral jsonb_array_elements(p.result->'actions') as d

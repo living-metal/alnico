@@ -63,6 +63,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	resume := flags.String("resume", "", "")
 	planPath := flags.String("plan", "", "")
 	digest := flags.String("expect-digest", "", "")
+	previous := flags.String("rescan-of", "", "")
 	preview := flags.Bool("preview", false, "")
 	request := flags.String("request", "", "")
 	inventoryPath := flags.String("inventory", "", "")
@@ -92,7 +93,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	} else {
-		if *request != "" || *planOut != "" {
+		if *previous != "" || *request != "" || *planOut != "" {
 			return errUsage
 		}
 		switch {
@@ -164,7 +165,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return nil
 	}
-	p, err := e.Preview(ctx, q)
+	p, err := e.PreviewRescan(ctx, q, *previous)
 	if err != nil {
 		return err
 	}

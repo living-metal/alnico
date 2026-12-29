@@ -12,6 +12,7 @@ for _ in {1..60}; do
 done
 psql_cmd=(docker exec -i "$db" psql -q -U postgres -d alnico -v ON_ERROR_STOP=1)
 "${psql_cmd[@]}" -v app_password=alnico_demo < db/001_recovery.sql
+"${psql_cmd[@]}" < db/002_cursor_expiry.sql
 export ALNICO_DATABASE_URL="postgres://alnico_app:alnico_demo@127.0.0.1:$port/alnico?sslmode=disable"
 export ALNICO_TEST_DATABASE_URL="$ALNICO_DATABASE_URL"
 export ALNICO_SCOPE

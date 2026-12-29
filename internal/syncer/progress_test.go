@@ -1,0 +1,212 @@
+package syncer
+
+import (
+	"context"
+	"errors"
+	"net"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/provider"
+)
+
+// Interrupt the actual PostgreSQL connection. In the lost-reply case the
+// server has sent a commit response but pgx never receives any of it.
+type interruptedConn struct {
+	net.Conn
+	loseReply atomic.Bool
+}
+
+func (c *interruptedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 && c.loseReply.Swap(false) {
+		_ = c.Close()
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func TestUnknownCommit(t *testing.T) {
+	for _, point := range []string{"before", "lost reply"} {
+		t.Run(point, func(t *testing.T) {
+			ctx := t.Context()
+			e, q, src := setup(t)
+			src.Limit = 1
+			second := src.Records[0]
+			second.ID = "second"
+			src.Records = append(src.Records, second, second)
+			p, err := e.Preview(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			config := e.DB.Conn.Config()
+			dial := config.DialFunc
+			var wire *interruptedConn
+			config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				wire = &interruptedConn{Conn: conn}
+				return wire, nil
+			}
+			client := e
+			client.DB.Conn, err = pgx.ConnectConfig(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.DB.Conn.Close(ctx) }()
+			commits := 0
+			partial, err := client.apply(ctx, p, p.Digest, "", func(at string) {
+				if at != "before" {
+					return
+				}
+				commits++
+				if commits == 2 {
+					if point == "before" {
+						_ = wire.Close()
+					} else {
+						wire.loseReply.Store(true)
+					}
+				}
+			})
+			if !errors.Is(err, ErrUncertain) || !partial.CommitUnknown || partial.Checkpoint != 15 || partial.Pages != 1 {
+				t.Fatal(partial, err)
+			}
+			want := 1
+			if point == "lost reply" {
+				want = 2
+			}
+			durable, err := e.Export(ctx, p.ID)
+			if err != nil || durable.Report.Pages != want || durable.Report.Imports != want || len(durable.Observations) != want {
+				t.Fatal(durable, err)
+			}
+			calls := 0
+			e.Read = func(ctx context.Context, q contract.Request, cursor string) (provider.Page, error) {
+				calls++
+				return src.Read(ctx, q, cursor)
+			}
+			resumed, err := e.Apply(ctx, p, "", p.ID)
+			if err != nil || !resumed.Complete || calls != 3-want || resumed.Imports != 2 || resumed.Repeats != 1 || resumed.Checkpoint != 17 {
+				t.Fatal(resumed, calls, err)
+			}
+			again, err := e.Apply(ctx, p, "", p.ID)
+			if err != nil || !reflect.DeepEqual(again, resumed) || calls != 3-want {
+				t.Fatal(again, err)
+			}
+			final, err := e.Export(ctx, p.ID)
+			if err != nil || !reflect.DeepEqual(final.Report, resumed) {
+				t.Fatal(final, err)
+			}
+
+			// Same corpus in an independent scope. Normalize only generated
+			// identities, the isolated tenant and the scope-bound digests.
+			clean, cq, cs := setup(t)
+			cs.Limit = 1
+			other := cs.Records[0]
+			other.ID = second.ID
+			cs.Records = append(cs.Records, other, other)
+			_, baseline := scan(ctx, t, clean, cq)
+			baseline.Report.ID = final.Report.ID
+			baseline.Report.Digest = final.Report.Digest
+			baseline.Report.Query.Scope = q.Scope
+			if len(baseline.Observations) != len(final.Observations) {
+				t.Fatal(final)
+			}
+			for i := range baseline.Observations {
+				o := &baseline.Observations[i]
+				o.Scope = q.Scope
+				o.ID = final.Observations[i].ID
+				o.Revision = hash(o.Refund)
+			}
+			if !reflect.DeepEqual(final, baseline) {
+				t.Fatal(final, baseline)
+			}
+		})
+	}
+}
+
+func TestExpiredCursorRequiresNewPreview(t *testing.T) {
+	e, q, src := setup(t)
+	ctx := t.Context()
+	src.Limit = 1
+	second := src.Records[0]
+	second.ID = "second"
+	src.Records = append(src.Records, second)
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.PreviewRescan(ctx, q, p.ID); err == nil {
+		t.Fatal("accepted unknown run")
+	}
+	e.Read = func(ctx context.Context, q contract.Request, cursor string) (provider.Page, error) {
+		if cursor != "" {
+			return provider.Page{}, provider.ErrCursor
+		}
+		return src.Read(ctx, q, cursor)
+	}
+	expired, err := e.Apply(ctx, p, p.Digest, "")
+	if !errors.Is(err, provider.ErrCursor) || expired.Checkpoint != 15 || expired.Complete || !strings.Contains(expired.Next, "--rescan-of") {
+		t.Fatal(expired, err)
+	}
+	e = newClient(t, e)
+	e.Read = src.Read
+	if r, err := e.Apply(ctx, p, "", p.ID); !errors.Is(err, provider.ErrCursor) || !reflect.DeepEqual(r, expired) {
+		t.Fatal(r, err)
+	}
+	narrow := q
+	narrow.Start.Time = narrow.Start.Add(time.Hour)
+	if _, err = e.PreviewRescan(ctx, narrow, p.ID); err == nil {
+		t.Fatal("accepted omitted gap")
+	}
+	wider := q
+	wider.Start.Time = wider.Start.Add(-time.Hour)
+	next, err := e.PreviewRescan(ctx, wider, p.ID)
+	if err != nil || next.ID == p.ID || next.RescanOf != p.ID || next.Checkpoint != 0 {
+		t.Fatal(next, err)
+	}
+	r, err := e.Apply(ctx, next, next.Digest, "")
+	if err != nil || !r.Complete || r.Imports != 1 || r.Repeats != 1 || r.Coverage[len(r.Coverage)-1].Status != "unknown" {
+		t.Fatal(r, err)
+	}
+	old, err := e.Export(ctx, p.ID)
+	if err != nil || !reflect.DeepEqual(old.Report, expired) || len(old.Observations) != 1 || old.Report.Coverage[0].Status != "unknown" {
+		t.Fatal(old, err)
+	}
+}
+
+func TestRejectInconsistentProgress(t *testing.T) {
+	e, q, _ := setup(t)
+	ctx := t.Context()
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.start(ctx, p, false); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a damaged committed record. It cannot certify a page just
+	// because the ordinal exists.
+	broken := p.Pages[0]
+	broken.Actions = nil
+	if err = e.DB.Within(ctx, false, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "insert into alnico.pages(run_id,ordinal,cursor,result) values($1,1,'',$2)", p.ID, broken)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Apply(ctx, p, "", p.ID); err == nil {
+		t.Fatal("resumed damaged progress")
+	}
+	if _, err = e.Export(ctx, p.ID); err == nil {
+		t.Fatal("exported damaged progress")
+	}
+}

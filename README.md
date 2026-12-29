@@ -22,7 +22,7 @@ Look for checkpoint 14 advancing to 15, one USD 5.00 API refund and zero new imp
 
 ## Run individual commands
 
-Use a disposable PostgreSQL cluster. Apply [001_recovery.sql](db/001_recovery.sql) once as an administrator with `psql -v ON_ERROR_STOP=1 -v app_password=local_demo -f db/001_recovery.sql`. This creates cluster roles. Use a local demo password only on an isolated test instance.
+Use a disposable PostgreSQL cluster. Apply [001_recovery.sql](db/001_recovery.sql) once as an administrator with `psql -v ON_ERROR_STOP=1 -v app_password=local_demo -f db/001_recovery.sql`. This creates cluster roles. Then apply [002_cursor_expiry.sql](db/002_cursor_expiry.sql) with `psql -v ON_ERROR_STOP=1 -f db/002_cursor_expiry.sql`. For an existing v0.1.0 database, apply only the second migration before running this build. Use a local demo password only on an isolated test instance.
 
 Set `ALNICO_DATABASE_URL` to the application connection string for `alnico_app`. The operator supplies a trusted scope separately from the request. Row policies enforce that scope for each transaction. The application role can set the scope, so keep database credentials with the trusted operator. Never give them to tenants.
 
@@ -47,5 +47,26 @@ bin/alnico export --run "$RUN_ID" --out evidence
 - Exit 0 means complete. Exit 3 preserves a partial result or conflict for review. Exit 2 indicates invalid input or an operation that could not proceed. Diagnostics go to stderr. Use the run ID to check committed progress after a lost response.
 - If a reviewed page changes, stop and preview again. Earlier pages remain committed. Use fresh paths for plans and exports. A complete export directory has a manifest with SHA-256 digests for the report and observations. Check its `partial` flag before using it.
 - These formats are provisional. Limit each plan to 4 MiB and 1,000 pages. Use a narrower window if a limit is exceeded.
+
+## Recover from a failed page
+
+The synthetic HTTP reader allows three attempts per page, five seconds per attempt and 12 seconds overall. It honors `Retry-After` within that budget and limits responses to 1 MiB. The CLI reads the local snapshot directly.
+
+- If the connection drops around commit, `commit_unknown` means the report shows the last confirmed checkpoint. Reconnect and resume with the original plan. Alnico checks the stored page results and continues from the first uncommitted page. A finished run returns the same report.
+- If a competing writer changes the checkpoint or a reviewed action, preview again. Check the committed pages before approving a replacement.
+- If the provider rejects a continuation, the old run stays partial. Use a new request that covers the entire previous window. Widen the bounds to include any additional lookback you need. Keep the same scope and review the new plan before applying it.
+
+```sh
+bin/alnico sync --preview --rescan-of "$RUN_ID" --request wider-request.json \
+  --inventory "$fixtures/inventory.json" --plan-out rescan.json
+```
+
+A rescan counts stored revisions as repeats. It leaves the old report intact. An interval stays unknown until the source provides coverage.
+
+## Inspect revisions and origins
+
+The synthetic reader accepts an optional refund `status` and a positive, increasing integer `provider_revision`. Omit the revision or use zero when order is unknown. A new, older revision is preserved as stale evidence. Different content under one revision number or a change without a known order creates a conflict. The export retains the conflicting observations even if a later scan sees only the original value.
+
+A late refund webhook in the supplied inventory appears under `webhooks` in the report. Its event ID stays with the webhook. The API observation keeps a null event ID.
 
 See [Contributing](CONTRIBUTING.md), [CI and releases](docs/ci-cd.md) and the [security policy](SECURITY.md).

@@ -89,6 +89,9 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 	}
 	start := 0
 	if cursor != "" {
+		if p.AsOf.Before(s.VisibleAt.Time) {
+			return Page{}, errors.New("source visibility decreased: verify the clock and preview again")
+		}
 		n, err := strconv.Atoi(strings.TrimPrefix(cursor, "page-"))
 		if err != nil || cursor != "page-"+strconv.Itoa(n) || n <= 0 || n >= len(p.Records) {
 			return Page{}, ErrCursor
