@@ -6,7 +6,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	const usage = "Usage: alnico [help|version|sync]\n"
+	const usage = "Usage: alnico [help|version|sync|export]\n"
 	for _, tc := range []struct {
 		name   string
 		args   []string

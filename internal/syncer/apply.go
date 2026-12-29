@@ -14,6 +14,8 @@ import (
 )
 
 type Report struct {
+	Version     string              `json:"schema_version"`
+	Deliveries  int                 `json:"deliveries"`
 	ID          string              `json:"run_id"`
 	Query       contract.Request    `json:"query"`
 	Digest      string              `json:"plan_digest"`
@@ -44,7 +46,7 @@ func (r Report) Partial() bool {
 
 func (p Plan) report(n int) Report {
 	first := p.Pages[0]
-	r := Report{ID: p.ID, Query: p.Query, Digest: p.Digest, AsOf: first.AsOf, Checkpoint: p.Checkpoint + int64(n),
+	r := Report{Version: "report/1", ID: p.ID, Query: p.Query, Digest: p.Digest, AsOf: first.AsOf, Checkpoint: p.Checkpoint + int64(n),
 		Pages: n, Complete: n == len(p.Pages), Inventory: map[string]int{}, Conflicts: []string{}, Next: "resume or preview again"}
 	r.Coverage = recovery.Coverage(p.Query.Window, first.From, first.AsOf, r.Complete)
 	for _, page := range p.Pages[:n] {
@@ -71,6 +73,7 @@ func (p Plan) report(n int) Report {
 }
 
 type Observation struct {
+	Version string `json:"schema_version"`
 	provider.Refund
 	ID       string           `json:"observation_id"`
 	Channel  string           `json:"channel"`
@@ -162,7 +165,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 				if d.Write == "repeat" {
 					continue
 				}
-				obs := Observation{Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: page.AsOf, Revision: d.Revision, Action: d.Write}
+				obs := Observation{Version: "observation/1", Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: page.AsOf, Revision: d.Revision, Action: d.Write}
 				_, err = tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload)
  values($1,$2,$3,$4,$5) on conflict (scope,record_id,revision) do nothing`, obs.ID, d.ID, d.Revision, d.Write, obs)
 				if err != nil {

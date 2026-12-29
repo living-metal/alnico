@@ -19,7 +19,7 @@ import (
 	"github.com/living-metal/alnico/internal/syncer"
 )
 
-const usage = "Usage: alnico [help|version|sync]"
+const usage = "Usage: alnico [help|version|sync|export]"
 
 var errUsage = errors.New("invalid command or flags")
 var errPartial = errors.New("partial: inspect coverage and conflicts")
@@ -194,6 +194,40 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 		if interval.Status != "covered" {
 			return errPartial
 		}
+	}
+	return nil
+}
+
+func exportCommand(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("export", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	id := flags.String("run", "", "")
+	dir := flags.String("out", "", "")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *id == "" || *dir == "" {
+		return errUsage
+	}
+	scope, err := scopeFromEnv()
+	if err != nil {
+		return err
+	}
+	db, err := openDB(ctx, scope)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Conn.Close(ctx) }()
+	e := syncer.Engine{DB: db}
+	evidence, err := e.Export(ctx, *id)
+	if err != nil {
+		return err
+	}
+	if err = evidence.Write(*dir); err != nil {
+		return errors.New("cannot write evidence: use an unused directory")
+	}
+	if err = json.NewEncoder(out).Encode(evidence.Report); err != nil {
+		return err
+	}
+	if evidence.Report.Partial() {
+		return errPartial
 	}
 	return nil
 }

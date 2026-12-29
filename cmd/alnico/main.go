@@ -1,4 +1,4 @@
-// Command alnico exposes build information for the provider sync CLI.
+// Command alnico previews, imports and exports synthetic refund observations.
 package main
 
 import (
@@ -23,8 +23,13 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch {
-	case len(args) > 0 && args[0] == "sync":
-		err = syncCommand(context.Background(), args[1:], stdout)
+	case len(args) > 0 && (args[0] == "sync" || args[0] == "export"):
+		ctx := context.Background()
+		if args[0] == "export" {
+			err = exportCommand(ctx, args[1:], stdout)
+		} else {
+			err = syncCommand(ctx, args[1:], stdout)
+		}
 		if err != nil {
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) {

@@ -49,6 +49,8 @@ jobs:
           PGPASSWORD: local_ci
         run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql
       - run: mise exec -- make ci
+      - name: Reproduce Payout 17 on a fresh database
+        run: mise exec -- make demo
       - name: Rehearse packaging
         if: github.event_name != 'push' || github.ref_type != 'tag'
         run: mise exec -- make snapshot

@@ -2,7 +2,7 @@
 
 Proposed for review · 28 December 2026 · [Product brief](../BRIEF.md) · [CI and releases](ci-cd.md)
 
-The first useful result is a restartable import of one refund and a report showing which periods remain unknown. Build that path with local files, a synthetic HTTP server and PostgreSQL before adding a provider account. The current Go CLI exposes help and version information. All recovery commands, formats and package paths below are proposals.
+The first useful result is a restartable import of one refund and a report showing which periods remain unknown. Build that path with local files, a synthetic HTTP server and PostgreSQL before adding a provider account. The CLI now supports the synthetic workflow described in the [operator guide](../README.md). The contracts are provisional. The sequence below records the proposed scope and acceptance tests.
 
 ## Brief review
 
