@@ -1,0 +1,58 @@
+{
+  "schema_version": "beryl.observation/0.1",
+  "observation_id": "brz_obs_00000000-0000-7000-8000-000000000005",
+  "tenant_id": "00000000-0000-7000-8000-000000000001",
+  "environment": "sandbox",
+  "source": {
+    "provider": "stripe",
+    "account_id": "acct_demo",
+    "channel": "webhook",
+    "provider_event_id": "evt_017",
+    "record_id": "ch_017",
+    "occurred_at": "2026-03-01T10:00:00Z",
+    "observed_at": "2026-03-01T10:00:01Z"
+  },
+  "kind": "sale",
+  "direction": "credit",
+  "amount_minor": 2450,
+  "currency": "USD",
+  "references": [
+    {
+      "namespace": "bronze.canonical_event",
+      "id": "00000000-0000-7000-8000-000000000004"
+    },
+    {
+      "namespace": "bronze.ledger_entry",
+      "id": "00000000-0000-7000-8000-000000000005"
+    },
+    {
+      "namespace": "bronze.raw_event",
+      "id": "00000000-0000-7000-8000-000000000003"
+    },
+    {
+      "namespace": "bronze.source",
+      "id": "00000000-0000-7000-8000-000000000002"
+    },
+    {
+      "namespace": "provider.object",
+      "id": "pi_017"
+    },
+    {
+      "namespace": "provider.payment_intent",
+      "id": "pi_017"
+    },
+    {
+      "namespace": "provider.sale",
+      "id": "ch_017"
+    }
+  ],
+  "extensions": {
+    "bronze": {
+      "entry_type": "settlement",
+      "direction": "credit",
+      "status": "settled",
+      "event_type": "payment.succeeded",
+      "provider_event_type": "charge.succeeded"
+    }
+  }
+}

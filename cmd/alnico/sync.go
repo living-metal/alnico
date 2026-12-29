@@ -218,6 +218,7 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("export", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	id := flags.String("run", "", "")
+	beryl := flags.Bool("beryl", false, "")
 	payout := flags.String("payout-report", "", "")
 	dir := flags.String("out", "", "")
 	if err := parseFlags(flags, args); err != nil {
@@ -253,6 +254,7 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	}
+	evidence.IncludeBeryl = *beryl
 	if err = evidence.Write(*dir); err != nil {
 		return errors.New("cannot write evidence: use an unused directory")
 	}

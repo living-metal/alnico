@@ -15,6 +15,7 @@ import (
 )
 
 type Evidence struct {
+	IncludeBeryl bool
 	Payouts      *PayoutEvidence
 	Report       Report
 	Observations []Observation
@@ -106,6 +107,9 @@ func (e Evidence) Write(dir string) error {
 	r := e.Report
 	m := Manifest{Version: "evidence/1", Connector: connector(r.Query), Query: r.Query, ID: r.ID, Partial: r.Partial(), Coverage: r.Coverage, Files: map[string]string{}}
 	files := map[string]any{"report.json": r, "observations.json": e.Observations}
+	if e.IncludeBeryl {
+		files["beryl.json"] = e.portableRefunds()
+	}
 	if e.Payouts != nil {
 		files["payouts.json"] = e.Payouts
 	}
