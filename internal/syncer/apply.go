@@ -1,0 +1,188 @@
+package syncer
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/provider"
+	"github.com/living-metal/alnico/internal/recovery"
+	"github.com/living-metal/alnico/internal/store"
+)
+
+type Report struct {
+	ID          string              `json:"run_id"`
+	Query       contract.Request    `json:"query"`
+	Digest      string              `json:"plan_digest"`
+	AsOf        contract.Instant    `json:"as_of"`
+	Checkpoint  int64               `json:"checkpoint"`
+	Pages       int                 `json:"committed_pages"`
+	Complete    bool                `json:"traversal_complete"`
+	Imports     int                 `json:"imports"`
+	Repeats     int                 `json:"repeats"`
+	Inventory   map[string]int      `json:"inventory_counts"`
+	Conflicts   []string            `json:"conflicts"`
+	Coverage    []recovery.Interval `json:"coverage"`
+	Unconfirmed []string            `json:"unconfirmed"`
+	Next        string              `json:"next_step"`
+}
+
+func (r Report) Partial() bool {
+	if !r.Complete || len(r.Conflicts) > 0 {
+		return true
+	}
+	for _, i := range r.Coverage {
+		if i.Status != "covered" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Plan) report(n int) Report {
+	first := p.Pages[0]
+	r := Report{ID: p.ID, Query: p.Query, Digest: p.Digest, AsOf: first.AsOf, Checkpoint: p.Checkpoint + int64(n),
+		Pages: n, Complete: n == len(p.Pages), Inventory: map[string]int{}, Conflicts: []string{}, Next: "resume or preview again"}
+	r.Coverage = recovery.Coverage(p.Query.Window, first.From, first.AsOf, r.Complete)
+	for _, page := range p.Pages[:n] {
+		for _, d := range page.Actions {
+			r.Inventory[d.Inventory]++
+			switch d.Write {
+			case "import":
+				r.Imports++
+			case "repeat":
+				r.Repeats++
+			case "conflict":
+				r.Conflicts = append(r.Conflicts, d.ID)
+			}
+		}
+	}
+	if r.Complete {
+		r.Unconfirmed = p.Unconfirmed
+		r.Next = "export"
+		if r.Partial() {
+			r.Next = "review conflicts and rescan uncovered intervals"
+		}
+	}
+	return r
+}
+
+type Observation struct {
+	provider.Refund
+	ID       string           `json:"observation_id"`
+	Channel  string           `json:"channel"`
+	EventID  *string          `json:"provider_event_id"`
+	Observed contract.Instant `json:"observed_at"`
+	Revision string           `json:"revision"`
+	Action   string           `json:"action"`
+}
+
+// The plan ID is the run ID, known to the caller even if the first response
+// is lost. Only apply with an independent digest can create a run.
+func (e Engine) start(ctx context.Context, p Plan, resume bool) (int, string, error) {
+	var cursor string
+	var n int
+	err := e.DB.Within(ctx, false, func(tx pgx.Tx) error {
+		var digest string
+		err := tx.QueryRow(ctx, "select digest from alnico.runs where id=$1", p.ID).Scan(&digest)
+		if errors.Is(err, pgx.ErrNoRows) && !resume {
+			rev, err := store.Revision(ctx, tx, queryKey(p.Query))
+			if err != nil {
+				return err
+			}
+			if rev != p.Checkpoint {
+				return ErrStale
+			}
+			_, err = tx.Exec(ctx, "insert into alnico.runs(id,digest,plan) values($1,$2,$3)", p.ID, p.Digest, p)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if digest != p.Digest {
+			return ErrStale
+		}
+		err = tx.QueryRow(ctx, "select ordinal,cursor from alnico.pages where run_id=$1 order by ordinal desc limit 1", p.ID).Scan(&n, &cursor)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return n, cursor, err
+}
+
+func (e Engine) Apply(ctx context.Context, p Plan, approved, resume string) (Report, error) {
+	return e.apply(ctx, p, approved, resume, nil)
+}
+
+func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook func(string)) (Report, error) {
+	if resume != "" {
+		if resume != p.ID || approved != "" {
+			return Report{}, ErrStale
+		}
+		approved = p.Digest // start also requires this exact previously approved digest in the store.
+	}
+	if err := e.Check(p, approved); err != nil {
+		return Report{}, err
+	}
+	n, cursor, err := e.start(ctx, p, resume != "")
+	if err != nil {
+		return Report{}, err
+	}
+	for n < len(p.Pages) {
+		page, err := e.Read(ctx, p.Query, cursor)
+		if err != nil {
+			return p.report(n), err
+		}
+		if err = page.Validate(p.Query); err != nil {
+			return p.report(n), err
+		}
+		want := p.Pages[n]
+		if page.AsOf.Before(want.AsOf.Time) || !page.From.Equal(want.From.Time) || (page.Next == "") != (n == len(p.Pages)-1) {
+			return p.report(n), ErrStale
+		}
+		// Never expand reviewed coverage as the source clock advances.
+		page.AsOf = want.AsOf
+		err = e.DB.Within(ctx, false, func(tx pgx.Tx) error {
+			idx, err := store.Index(ctx, tx)
+			if err != nil {
+				return err
+			}
+			got := e.summarize(page, idx)
+			if hash(got) != hash(want) {
+				return ErrStale
+			}
+			if err = store.Advance(ctx, tx, queryKey(p.Query), p.Checkpoint+int64(n)); err != nil {
+				return err
+			}
+			for i, d := range got.Actions {
+				if d.Write == "repeat" {
+					continue
+				}
+				obs := Observation{Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: page.AsOf, Revision: d.Revision, Action: d.Write}
+				_, err = tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload)
+ values($1,$2,$3,$4,$5) on conflict (scope,record_id,revision) do nothing`, obs.ID, d.ID, d.Revision, d.Write, obs)
+				if err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(ctx, "insert into alnico.pages(run_id,ordinal,cursor,result) values($1,$2,$3,$4)", p.ID, n+1, page.Next, got)
+			if err == nil && hook != nil {
+				hook("before")
+			}
+			return err
+		})
+		if err != nil {
+			return p.report(n), err
+		}
+		if hook != nil {
+			hook("after")
+		}
+		n++
+		cursor = page.Next
+	}
+	return p.report(n), nil
+}

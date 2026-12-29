@@ -59,6 +59,10 @@ func scopeFromEnv() (contract.Scope, error) {
 func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	apply := flags.String("apply", "", "")
+	resume := flags.String("resume", "", "")
+	planPath := flags.String("plan", "", "")
+	digest := flags.String("expect-digest", "", "")
 	preview := flags.Bool("preview", false, "")
 	request := flags.String("request", "", "")
 	inventoryPath := flags.String("inventory", "", "")
@@ -69,20 +73,43 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errUsage
 	}
-	if !*preview || *request == "" || *planOut == "" {
-		return errUsage
-	}
 	scope, err := scopeFromEnv()
 	if err != nil {
 		return err
 	}
-	b, err := input(*request)
-	if err != nil {
-		return err
-	}
-	q, err := contract.ParseRequest(b)
-	if err != nil {
-		return err
+	var q contract.Request
+	var plan syncer.Plan
+	if *preview {
+		if *request == "" || *planOut == "" || *apply != "" || *resume != "" || *planPath != "" || *digest != "" {
+			return errUsage
+		}
+		b, err := input(*request)
+		if err != nil {
+			return err
+		}
+		q, err = contract.ParseRequest(b)
+		if err != nil {
+			return err
+		}
+	} else {
+		if *request != "" || *planOut != "" {
+			return errUsage
+		}
+		switch {
+		case *apply != "" && *digest != "" && *resume == "" && *planPath == "":
+			*planPath = *apply
+		case *resume != "" && *planPath != "" && *apply == "" && *digest == "":
+		default:
+			return errUsage
+		}
+		b, err := input(*planPath)
+		if err != nil {
+			return err
+		}
+		if contract.Decode(b, &plan) != nil {
+			return errors.New("invalid plan")
+		}
+		q = plan.Query
 	}
 	if q.Scope != scope {
 		return errors.New("scope mismatch")
@@ -122,6 +149,21 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer func() { _ = db.Conn.Close(ctx) }()
 	e := syncer.Engine{DB: db, Inventory: inv, Read: src.Read}
+	if !*preview {
+		report, err := e.Apply(ctx, plan, *digest, *resume)
+		if report.ID != "" {
+			if outErr := json.NewEncoder(out).Encode(report); outErr != nil {
+				return outErr
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if report.Partial() {
+			return errPartial
+		}
+		return nil
+	}
 	p, err := e.Preview(ctx, q)
 	if err != nil {
 		return err
@@ -140,6 +182,13 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if _, err = fmt.Fprintln(out, string(data)); err != nil {
 		return err
+	}
+	for _, page := range p.Pages {
+		for _, action := range page.Actions {
+			if action.Write == "conflict" {
+				return errPartial
+			}
+		}
 	}
 	for _, interval := range p.Coverage {
 		if interval.Status != "covered" {
