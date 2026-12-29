@@ -77,3 +77,24 @@ func TestLargeInventoryInput(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPreviewRejectsExplicitlyEmptyFlags(t *testing.T) {
+	t.Setenv("ALNICO_SCOPE", `{"tenant_id":"tenant_demo","environment":"test","provider":"synthetic","account_id":"demo"}`)
+	t.Setenv("ALNICO_DATABASE_URL", "")
+	const fixture = "../../testdata/payout-17/"
+	args := []string{"sync", "--preview", "--provider-dir", fixture + "provider", "--request", fixture + "request.json", "--plan-out", "unused"}
+	for _, name := range []string{"inventory", "rescan-of", "as-of", "deny-until"} {
+		for _, form := range [][]string{{"--" + name, ""}, {"--" + name + "="}} {
+			var out, diag bytes.Buffer
+			code := run(append(args, form...), &out, &diag)
+			if code != 2 || out.Len() != 0 || !strings.Contains(diag.String(), "--"+name) {
+				t.Errorf("%q got exit %d and %q", form, code, diag.String())
+			}
+		}
+	}
+	// Omitting these flags is valid and reaches the database connection.
+	var out, diag bytes.Buffer
+	if run(args, &out, &diag) != 2 || !strings.Contains(diag.String(), "ALNICO_DATABASE_URL required") {
+		t.Fatal(diag.String())
+	}
+}

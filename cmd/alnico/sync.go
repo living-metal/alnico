@@ -76,6 +76,16 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errUsage
 	}
+	// An unset shell variable must not silently disable inventory or rescan checks.
+	var empty string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" {
+			empty = f.Name
+		}
+	})
+	if empty != "" {
+		return fmt.Errorf("--%s requires a non-empty value", empty)
+	}
 	if *dir == "" {
 		return errors.New("--provider-dir required: select the synthetic snapshot explicitly")
 	}
