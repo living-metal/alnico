@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -86,5 +87,81 @@ func TestStripeRejectsBeforeSending(t *testing.T) {
 		if _, err := stripeGet(t.Context(), tr, testSecret, u); err == nil {
 			t.Fatal(target)
 		}
+	}
+}
+
+func stripeFile(t *testing.T, name string) string {
+	t.Helper()
+	b, err := fs.ReadFile(os.DirFS("../../testdata/stripe"), name+".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestStripePages(t *testing.T) {
+	q, err := contract.ParseRequest([]byte(stripeFile(t, "request")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, last := stripeFile(t, "first"), stripeFile(t, "last")
+	calls := 0
+	tr := stripeTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/account" {
+			return reply(200, `{"id":"acct_demo","object":"account"}`), nil
+		}
+		if r.Method != "GET" || r.URL.Host != "api.stripe.com" || r.URL.Path != "/v1/refunds" || r.Header.Get("Stripe-Version") != stripeVersion || r.Header.Get("Authorization") != "Bearer "+testSecret {
+			t.Fatal("unexpected request")
+		}
+		want := url.Values{"created[gte]": {"1772323200"}, "created[lt]": {"1772582400"}, "limit": {"100"}}
+		body := first
+		if calls == 1 {
+			want.Set("starting_after", "re_z")
+			body = last
+		}
+		calls++
+		if r.URL.RawQuery != want.Encode() {
+			t.Fatal(r.URL.RawQuery)
+		}
+		return reply(200, body), nil
+	})
+	s, err := newStripe(t.Context(), q.Scope, testSecret, tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Read(t.Context(), q, "")
+	if err != nil || a.Next == "" || !a.VisibilityPending || len(a.Records) != 2 {
+		t.Fatal(a, err)
+	}
+	b, err := s.Read(t.Context(), q, a.Next)
+	if err != nil || b.Next != "" || len(b.Records) != 2 || calls != 2 {
+		t.Fatal(b, err)
+	}
+	r := b.Records[0]
+	if r.ID != "re_a" || r.SaleID != "ch_sale" || r.Scope != q.Scope || r.Status != "succeeded" || r.Currency != "USD" || *r.Amount != 175 || r.BalanceTransaction != "txn_a" || !r.Occurred.Equal(a.Records[1].Occurred.Time) || !b.Records[1].Occurred.Equal(q.Start.Time) {
+		t.Fatal(r)
+	}
+}
+func TestStripeInvalidPage(t *testing.T) {
+	q, err := contract.ParseRequest([]byte(stripeFile(t, "request")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := stripeFile(t, "first")
+	for _, bad := range [][2]string{
+		{"1772582399", "1772582400"}, {"1772582399", "1772323199"}, {"1772582399", "1772323200"},
+		{`"has_more"`, `"wrong"`}, {`"list"`, `"charge"`}, {"re_z", "re_new"}, {"usd", "eur"}, {"225", "-1"},
+		{`"re_new"`, `"re_new","livemode":true`}, {`"re_new"`, `"re_new","account":"acct_other"`},
+		{"pending", "unexpected"}, {"ch_sale", ""}, {"txn_z", "invalid"},
+	} {
+		body := strings.Replace(first, bad[0], bad[1], 1)
+		s := Stripe{scope: q.Scope, asOf: q.End, transport: stripeTransport(func(*http.Request) (*http.Response, error) { return reply(200, body), nil })}
+		if _, err := s.Read(t.Context(), q, ""); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	q.Start.Time = q.Start.Add(1)
+	if q.Validate() == nil {
+		t.Fatal("accepted fractional window")
 	}
 }

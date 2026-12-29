@@ -201,6 +201,10 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			return p.staleReport(n), ErrStale
 		}
 		// Never expand reviewed coverage as the source clock advances.
+		observed := page.Received
+		if observed.IsZero() {
+			observed = page.AsOf
+		}
 		page.AsOf, page.From = want.AsOf, want.From
 		ids := make([]string, len(page.Records))
 		for i, r := range page.Records {
@@ -233,7 +237,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 				if d.Write == "repeat" {
 					continue
 				}
-				obs := Observation{Version: "observation/1", Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: page.AsOf, Revision: d.Revision, Action: d.Write}
+				obs := Observation{Version: "observation/1", Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: observed, Revision: d.Revision, Action: d.Write}
 				batch.Queue(`insert into alnico.observations(id,record_id,revision,action,payload)
  values($1,$2,$3,$4,$5)`, obs.ID, d.ID, d.Revision, d.Write, obs)
 			}

@@ -4,7 +4,7 @@
 
 **Find the missing records.** Preview provider history against a local inventory, import reviewed pages into PostgreSQL and resume after interruption.
 
-This development build supports synthetic USD refunds only. The [product brief](BRIEF.md) and [implementation plan](docs/implementation.md) describe the path to v1.0.0.
+This development build reads synthetic USD refunds and has an opt-in Stripe test-mode reader. Only offline fixtures have been exercised. The [product brief](BRIEF.md) and [implementation plan](docs/implementation.md) describe the path to v1.0.0.
 
 ## Recover Payout 17
 
@@ -46,7 +46,7 @@ Review the JSON on stdout. Save its `digest` and `plan_id` independently as `DIG
 ```
 
 - Omit inventory on every invocation for an initial import. A supplied empty inventory makes a different claim.
-- Every sync command requires `--provider-dir`. Select the same synthetic directory containing `visible.json` for preview, apply and resume. The local reader uses the snapshot's visibility time by default. Set `--as-of` and `--deny-until` to RFC 3339 instants to vary the synthetic clock and access. Repeat those flags on apply and resume.
+- Synthetic sync commands require `--provider-dir`. Select the same synthetic directory containing `visible.json` for preview, apply and resume. The local reader uses the snapshot's visibility time by default. Set `--as-of` and `--deny-until` to RFC 3339 instants to vary the synthetic clock and access. Repeat those flags on apply and resume.
 - Check `inventory_coverage` in the plan and report before interpreting an absence. Inventory counts refer to distinct refund IDs in the supplied file comparison. An incomplete or out-of-window inventory cannot establish a lost webhook. Provider `coverage` is separate. Before the snapshot becomes visible, readable intervals remain unknown.
 - Exit 0 means provider traversal and coverage are complete with no unresolved conflicts. Exit 3 preserves a partial result or conflict for review. Exit 2 indicates invalid input or an operation that could not proceed. Diagnostics go to stderr. Use the run ID to check committed progress after a lost response.
 - If a reviewed page changes, stop and preview again. Earlier pages remain committed. Use fresh paths for plans and exports. A complete export directory has a manifest with SHA-256 digests for the report and observations. Check its `partial` flag before using it.
@@ -79,3 +79,21 @@ Alnico compares occurrence times in UTC and retains the original offset in the o
 A late refund webhook in the supplied inventory appears under `webhooks` in the report. Its event ID stays with the webhook. The API observation keeps a null event ID.
 
 See [Contributing](CONTRIBUTING.md), [CI and releases](docs/ci-cd.md) and the [security policy](SECURITY.md).
+
+
+## Stripe test mode
+
+The [connector manifest](testdata/stripe/manifest.json) pins API version `2025-03-31.basil`. The reader uses the [account associated with the key](https://github.com/stripe/stripe-go/blob/master/account/client.go) and [lists refunds](https://docs.stripe.com/api/refunds/list). It supports direct test accounts and charge-backed USD refunds. It rejects live keys, redirects, other accounts and unsupported rows. It does not use a Connect override.
+
+For an optional account check, use a disposable database and supply `ALNICO_STRIPE_TEST_KEY` through your secret manager. Prefer a restricted test key with read access to the account and refunds. Set `ALNICO_SCOPE` to your own tenant, environment `test`, provider `stripe` and the key owner's account ID. Copy [the example request](testdata/stripe/request.json) into a private file. Update its scope to match and select a past window. Do not put credentials in requests, plans or logs.
+
+```sh
+alnico sync --stripe-test --preview --request request.json --plan-out plan.json
+# After reviewing the plan and recording its digest separately
+alnico sync --stripe-test --apply plan.json --expect-digest "$DIGEST"
+alnico sync --stripe-test --resume "$RUN_ID" --plan plan.json
+```
+
+The creation filter includes the start and excludes the end, at whole-second precision. The reader follows [starting_after](https://docs.stripe.com/api/pagination) in provider order even when timestamps tie. It maps creation time to `occurred_at` and records the API read separately as `observed_at`. To find a later change to an older refund, move the start back to include its creation. A new read can show the current status. Intermediate transitions may be missing and unordered changes remain conflicts.
+
+A completed Stripe traversal still returns exit 3 and unknown coverage. The list supplies no completeness guarantee. Keep account-backed results separate from offline test results. Export works without a Stripe key.

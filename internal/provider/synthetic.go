@@ -1,4 +1,4 @@
-// Package provider exposes a bounded, read-only synthetic refund source.
+// Package provider exposes a bounded, read-only refund source.
 package provider
 
 import (
@@ -18,6 +18,7 @@ import (
 )
 
 type Refund struct {
+	BalanceTransaction string `json:"balance_transaction_id,omitempty"`
 	contract.Record
 	Status           string           `json:"status,omitempty"`
 	ProviderRevision int64            `json:"provider_revision,omitempty"`
@@ -32,6 +33,7 @@ func (r Refund) RevisionKey() string {
 }
 
 type Page struct {
+	Received          contract.Instant `json:"-"` // Local receipt time, independent of the reviewed coverage bound.
 	VisibilityPending bool             `json:"visibility_pending,omitempty"`
 	From              contract.Instant `json:"available_from"`
 	AsOf              contract.Instant `json:"as_of"`

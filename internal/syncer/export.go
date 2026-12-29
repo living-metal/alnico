@@ -38,7 +38,7 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 		if err := tx.QueryRow(ctx, "select plan,cursor_expired from alnico.runs where id=$1", id).Scan(&p, &expired); err != nil {
 			return err
 		}
-		if p.Query.Scope != e.DB.Scope || p.Digest != p.digest() || p.ID != id || len(p.Pages) == 0 {
+		if p.Connector != connector(p.Query) || p.Query.Scope != e.DB.Scope || p.Digest != p.digest() || p.ID != id || len(p.Pages) == 0 {
 			return errors.New("invalid run evidence")
 		}
 		count, _, err := progress(ctx, tx, p)
@@ -103,7 +103,7 @@ func (e Evidence) Write(dir string) error {
 	}
 	defer func() { _ = root.Close() }()
 	r := e.Report
-	m := Manifest{Version: "evidence/1", Connector: profile, Query: r.Query, ID: r.ID, Partial: r.Partial(), Coverage: r.Coverage, Files: map[string]string{}}
+	m := Manifest{Version: "evidence/1", Connector: connector(r.Query), Query: r.Query, ID: r.ID, Partial: r.Partial(), Coverage: r.Coverage, Files: map[string]string{}}
 	for name, v := range map[string]any{"report.json": r, "observations.json": e.Observations} {
 		b, err := json.Marshal(v)
 		if err != nil {

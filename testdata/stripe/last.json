@@ -1,0 +1,7 @@
+{
+  "object": "list", "url": "/v1/refunds", "has_more": false,
+  "data": [
+    {"object":"refund","id":"re_a","created":1772409600,"charge":"ch_sale","amount":175,"currency":"usd","status":"succeeded","balance_transaction":"txn_a"},
+    {"object":"refund","id":"re_old","created":1772323200,"charge":"ch_old","amount":500,"currency":"usd","status":"pending","balance_transaction":null}
+  ]
+}

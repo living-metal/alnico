@@ -1,0 +1,7 @@
+{
+  "scope": {"tenant_id":"tenant_demo","environment":"test","provider":"stripe","account_id":"acct_demo"},
+  "resource":"refund",
+  "time_field":"created_at",
+  "start":"2026-03-01T00:00:00Z",
+  "end_exclusive":"2026-03-04T00:00:00Z"
+}

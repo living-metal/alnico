@@ -70,6 +70,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	request := flags.String("request", "", "")
 	inventoryPath := flags.String("inventory", "", "")
 	planOut := flags.String("plan-out", "", "")
+	stripe := flags.Bool("stripe-test", false, "")
 	dir := flags.String("provider-dir", "", "")
 	asOf := flags.String("as-of", "", "")
 	deny := flags.String("deny-until", "", "")
@@ -86,7 +87,10 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	if empty != "" {
 		return fmt.Errorf("--%s requires a non-empty value", empty)
 	}
-	if *dir == "" {
+	if *stripe && (*dir != "" || *asOf != "" || *deny != "") {
+		return errUsage
+	}
+	if !*stripe && *dir == "" {
 		return errors.New("--provider-dir required: select the synthetic snapshot explicitly")
 	}
 	scope, err := scopeFromEnv()
@@ -141,30 +145,28 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	}
-	src, err := provider.Load(os.DirFS(*dir), nil)
-	if err != nil {
-		return errors.New("cannot load synthetic provider")
+	if *stripe != (scope.Provider == "stripe") || q.Validate() != nil {
+		return errors.New("request does not match the selected provider or time field")
 	}
-	now := src.VisibleAt.Time
-	if *asOf != "" {
-		now, err = time.Parse(time.RFC3339, *asOf)
+	var read provider.Reader
+	if *stripe {
+		src, err := provider.NewStripe(ctx, scope, os.Getenv("ALNICO_STRIPE_TEST_KEY"))
 		if err != nil {
-			return errors.New("invalid as-of")
+			return err
+		}
+		read = src.Read
+	} else {
+		read, err = syntheticReader(*dir, *asOf, *deny)
+		if err != nil {
+			return err
 		}
 	}
-	if *deny != "" {
-		src.DenyUntil.Time, err = time.Parse(time.RFC3339, *deny)
-		if err != nil {
-			return errors.New("invalid deny-until")
-		}
-	}
-	src.Now = func() time.Time { return now }
 	db, err := openDB(ctx, scope)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = db.Conn.Close(ctx) }()
-	e := syncer.Engine{DB: db, Inventory: inv, Read: src.Read}
+	e := syncer.Engine{DB: db, Inventory: inv, Read: read}
 	if !*preview {
 		report, err := e.Apply(ctx, plan, *digest, *resume)
 		if report.ID != "" {
@@ -237,4 +239,26 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 		return errPartial
 	}
 	return nil
+}
+
+func syntheticReader(dir, asOf, deny string) (provider.Reader, error) {
+	src, err := provider.Load(os.DirFS(dir), nil)
+	if err != nil {
+		return nil, errors.New("cannot load synthetic provider")
+	}
+	now := src.VisibleAt.Time
+	if asOf != "" {
+		now, err = time.Parse(time.RFC3339, asOf)
+		if err != nil {
+			return nil, errors.New("invalid as-of")
+		}
+	}
+	if deny != "" {
+		src.DenyUntil.Time, err = time.Parse(time.RFC3339, deny)
+		if err != nil {
+			return nil, errors.New("invalid deny-until")
+		}
+	}
+	src.Now = func() time.Time { return now }
+	return src.Read, nil
 }

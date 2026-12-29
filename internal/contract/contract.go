@@ -1,4 +1,4 @@
-// Package contract defines the synthetic refund profile.
+// Package contract defines scoped refund profiles.
 package contract
 
 import (
@@ -70,7 +70,11 @@ func (q Request) Validate() error {
 	if q.Resource != "refund" {
 		return errors.New("resource: expected refund")
 	}
-	if q.TimeField != "occurred_at" {
+	if q.Scope.Provider == "stripe" {
+		if q.Scope.Environment != "test" || q.TimeField != "created_at" || q.Start.Unix() < 0 || q.Start.Nanosecond() != 0 || q.End.Nanosecond() != 0 {
+			return errors.New("expected Stripe test mode and whole-second created_at bounds")
+		}
+	} else if q.TimeField != "occurred_at" {
 		return errors.New("time_field: expected occurred_at")
 	}
 	return q.Window.Validate()
@@ -123,7 +127,7 @@ func (r Record) Validate(s Scope) error {
 		return errors.New("amount_minor: invalid magnitude")
 	}
 	if r.Currency != "USD" {
-		return errors.New("currency: synthetic profile requires USD")
+		return errors.New("currency: expected USD")
 	}
 	return nil
 }
