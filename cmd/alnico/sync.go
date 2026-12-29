@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/inventory"
+	"github.com/living-metal/alnico/internal/provider"
+	"github.com/living-metal/alnico/internal/store"
+	"github.com/living-metal/alnico/internal/syncer"
+)
+
+const usage = "Usage: alnico [help|version|sync]"
+
+var errUsage = errors.New("invalid command or flags")
+var errPartial = errors.New("partial: inspect coverage and conflicts")
+
+func input(path string) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- explicit local operator file
+	if err != nil {
+		return nil, errors.New("cannot open input file")
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, syncer.MaxPlan+1))
+	if err != nil || len(b) > syncer.MaxPlan {
+		return nil, errors.New("unreadable or oversized input")
+	}
+	return b, nil
+}
+
+func openDB(ctx context.Context, s contract.Scope) (store.DB, error) {
+	dsn := os.Getenv("ALNICO_DATABASE_URL")
+	if dsn == "" {
+		return store.DB{}, errors.New("ALNICO_DATABASE_URL required")
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return store.DB{}, errors.New("database unavailable")
+	}
+	return store.DB{Conn: conn, Scope: s}, nil
+}
+func scopeFromEnv() (contract.Scope, error) {
+	var s contract.Scope
+	if contract.Decode([]byte(os.Getenv("ALNICO_SCOPE")), &s) != nil || s.Validate() != nil {
+		return s, errors.New("invalid ALNICO_SCOPE")
+	}
+	return s, nil
+}
+
+func syncCommand(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	preview := flags.Bool("preview", false, "")
+	request := flags.String("request", "", "")
+	inventoryPath := flags.String("inventory", "", "")
+	planOut := flags.String("plan-out", "", "")
+	dir := flags.String("provider-dir", "testdata/payout-17/provider", "")
+	asOf := flags.String("as-of", "", "")
+	deny := flags.String("deny-until", "", "")
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return errUsage
+	}
+	if !*preview || *request == "" || *planOut == "" {
+		return errUsage
+	}
+	scope, err := scopeFromEnv()
+	if err != nil {
+		return err
+	}
+	b, err := input(*request)
+	if err != nil {
+		return err
+	}
+	q, err := contract.ParseRequest(b)
+	if err != nil {
+		return err
+	}
+	if q.Scope != scope {
+		return errors.New("scope mismatch")
+	}
+	var inv *inventory.File
+	if *inventoryPath != "" {
+		raw, err := input(*inventoryPath)
+		if err != nil {
+			return err
+		}
+		inv, err = inventory.Parse(raw, scope)
+		if err != nil {
+			return err
+		}
+	}
+	src, err := provider.Load(os.DirFS(*dir), nil)
+	if err != nil {
+		return errors.New("cannot load synthetic provider")
+	}
+	now := src.VisibleAt.Time
+	if *asOf != "" {
+		now, err = time.Parse(time.RFC3339, *asOf)
+		if err != nil {
+			return errors.New("invalid as-of")
+		}
+	}
+	if *deny != "" {
+		src.DenyUntil.Time, err = time.Parse(time.RFC3339, *deny)
+		if err != nil {
+			return errors.New("invalid deny-until")
+		}
+	}
+	src.Now = func() time.Time { return now }
+	db, err := openDB(ctx, scope)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Conn.Close(ctx) }()
+	e := syncer.Engine{DB: db, Inventory: inv, Read: src.Read}
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(*planOut, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 -- operator-selected new file
+	if err != nil {
+		return errors.New("cannot create plan: choose an unused path")
+	}
+	_, err = f.Write(append(data, '\n'))
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return errors.New("cannot write plan")
+	}
+	if _, err = fmt.Fprintln(out, string(data)); err != nil {
+		return err
+	}
+	for _, interval := range p.Coverage {
+		if interval.Status != "covered" {
+			return errPartial
+		}
+	}
+	return nil
+}
