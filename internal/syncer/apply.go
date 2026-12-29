@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/inventory"
@@ -170,6 +171,9 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			if hash(got) != hash(want) {
 				return ErrStale
 			}
+			if hook != nil {
+				hook("validated")
+			}
 			if err = store.Advance(ctx, tx, queryKey(p.Query), p.Checkpoint+int64(n)); err != nil {
 				return err
 			}
@@ -179,7 +183,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 				}
 				obs := Observation{Version: "observation/1", Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: page.AsOf, Revision: d.Revision, Action: d.Write}
 				_, err = tx.Exec(ctx, `insert into alnico.observations(id,record_id,revision,action,payload)
- values($1,$2,$3,$4,$5) on conflict (scope,record_id,revision) do nothing`, obs.ID, d.ID, d.Revision, d.Write, obs)
+ values($1,$2,$3,$4,$5)`, obs.ID, d.ID, d.Revision, d.Write, obs)
 				if err != nil {
 					return err
 				}
@@ -191,6 +195,12 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			return err
 		})
 		if err != nil {
+			// A concurrent write can invalidate the reviewed effects even
+			// when it advances a different window's checkpoint.
+			var pg *pgconn.PgError
+			if errors.Is(err, store.ErrStale) || (errors.As(err, &pg) && (pg.Code == "40001" || pg.Code == "23505" || pg.Code == "40P01")) {
+				err = ErrStale
+			}
 			return p.report(n), err
 		}
 		if hook != nil {

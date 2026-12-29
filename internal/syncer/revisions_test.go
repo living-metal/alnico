@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
@@ -12,9 +13,9 @@ import (
 	"github.com/living-metal/alnico/internal/provider"
 )
 
-func scan(t *testing.T, e Engine, q contract.Request) (Plan, Evidence) {
+func scan(ctx context.Context, t *testing.T, e Engine, q contract.Request) (Plan, Evidence) {
 	t.Helper()
-	ctx := t.Context()
+
 	p, err := e.Preview(ctx, q)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +49,7 @@ func TestLateWebhookAndReorderedOverlap(t *testing.T) {
 	other := original
 	other.ID = "rf_other"
 	src.Records = []provider.Refund{original, other, original}
-	first, out := scan(t, e, q)
+	first, out := scan(t.Context(), t, e, q)
 	if out.Report.Imports != 2 || out.Report.Repeats != 1 || len(out.Observations) != 2 {
 		t.Fatal(out)
 	}
@@ -57,7 +58,7 @@ func TestLateWebhookAndReorderedOverlap(t *testing.T) {
 	late.ID = "rf_late"
 	src.Records = []provider.Refund{other, original, late, original}
 	e.Inventory.Rows = append(e.Inventory.Rows, inventory.Row{Record: original.Record, Source: "webhook", EventID: "late-event", ObservationID: "receipt-1"})
-	_, again := scan(t, e, q)
+	_, again := scan(t.Context(), t, e, q)
 	if again.Report.Imports != 1 || again.Report.Repeats != 3 || len(again.Observations) != 3 || again.Report.Inventory["present"] != 2 || len(again.Report.Webhooks) != 1 || again.Report.Webhooks[0].EventID != "late-event" {
 		t.Fatal(again)
 	}
@@ -79,7 +80,7 @@ func TestRevisionOrderAndConflictHistory(t *testing.T) {
 		}
 		src.Records[0].Status = "pending"
 		original := src.Records[0]
-		first, out := scan(t, e, q)
+		first, out := scan(t.Context(), t, e, q)
 		wantRelation := "unordered"
 		count := 2
 		if ordered {
@@ -88,7 +89,7 @@ func TestRevisionOrderAndConflictHistory(t *testing.T) {
 				relation string
 			}{{3, "newer"}, {1, "stale"}} {
 				src.Records[0].ProviderRevision = tc.revision
-				p, revision := scan(t, e, q)
+				p, revision := scan(t.Context(), t, e, q)
 				if p.Pages[0].Actions[0].Relation != tc.relation || revision.Report.Partial() || revision.Report.Imports != 1 {
 					t.Fatal(p, revision)
 				}
@@ -98,14 +99,14 @@ func TestRevisionOrderAndConflictHistory(t *testing.T) {
 			wantRelation = "reused_revision"
 		}
 		src.Records[0].Status = "succeeded"
-		p, conflict := scan(t, e, q)
+		p, conflict := scan(t.Context(), t, e, q)
 		if p.Pages[0].Actions[0].Relation != wantRelation || len(conflict.Report.Conflicts) != 1 || len(conflict.Observations) != count || !conflict.Report.Partial() {
 			t.Fatal(p, conflict)
 		}
 		e = newClient(t, e)
 		for _, r := range []provider.Refund{src.Records[0], original} {
 			src.Records[0] = r
-			_, repeat := scan(t, e, q)
+			_, repeat := scan(t.Context(), t, e, q)
 			if repeat.Report.Repeats != 1 || repeat.Report.Imports != 0 || !reflect.DeepEqual(repeat.Report.Conflicts, conflict.Report.Conflicts) || !reflect.DeepEqual(repeat.Observations, conflict.Observations) {
 				t.Fatal(repeat)
 			}
