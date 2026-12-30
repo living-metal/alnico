@@ -1,0 +1,119 @@
+name: Nightly Verification
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      fuzz_time:
+        description: Duration per Go fuzz target (e.g. 60s or 2m)
+        required: false
+        default: '60s'
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Extended Fuzzing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Run extended fuzzing campaigns across all targets
+        env:
+          FUZZ_TIME: ${{ inputs.fuzz_time || '60s' }}
+        run: mise exec -- ./scripts/fuzz.sh "$FUZZ_TIME"
+
+  concurrency:
+    name: Repeated Concurrency Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local_ci
+          POSTGRES_DB: alnico
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d alnico"
+          --health-interval=3s --health-timeout=3s --health-retries=15
+    env:
+      ALNICO_REQUIRE_DB: "1"
+      ALNICO_TEST_DATABASE_URL: postgres://alnico_app:alnico_ci@127.0.0.1:5432/alnico?sslmode=disable
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Bootstrap isolated synthetic database
+        env:
+          PGPASSWORD: local_ci
+        run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql -f db/002_cursor_expiry.sql
+      - name: Repeat full PostgreSQL race suite five times
+        run: mise exec -- go test -race -count=5 ./...
+
+  security:
+    name: Vulnerability & Secret Rescan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Rescan Go dependencies for newly disclosed vulnerabilities
+        run: mise exec -- govulncheck ./...
+      - name: Rescan git history for committed secrets
+        run: mise exec -- gitleaks git --redact
+
+  recovery:
+    name: Full Restart & Compatibility Rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Verify all 200 interruptions and compatibility on main
+        run: mise exec -- make candidate
+      - name: Retain nightly evidence including partial results on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-recovery-${{ github.sha }}
+          path: dist/evidence/
+          if-no-files-found: error
+          retention-days: 14

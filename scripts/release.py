@@ -22,7 +22,9 @@ def tag_kind(name):
 def policy(event, ref_type, name):
     if event == "push" and ref_type == "tag":
         return tag_kind(name), "full"
-    if event == "workflow_dispatch" or (event == "push" and name.startswith("epic/v") and "-rc." in name):
+    if event == "workflow_dispatch" or (
+        event == "push" and (name == "main" or (name.startswith("epic/v") and "-rc." in name))
+    ):
         return "snapshot", "full"
     return "snapshot", "subset"
 
