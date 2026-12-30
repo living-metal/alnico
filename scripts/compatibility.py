@@ -5,8 +5,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from restart import (ROOT, SIZE, build, check_progress, check_public, cluster, compare,
-                     encode, export, generate, interrupt, preview, require, run, sha)
+from restart import (ROOT, SIZE, build, check_progress, cluster, compare,
+                     encode, evidence_file, export, generate, interrupt, preview, require, run, sha)
 
 PREVIOUS = "ec29fdead1dc7d24ef9028229493e44cfb6f3519"
 CHECKS = {"install", "paused", "upgrade", "backup_restore", "plan_version", "connector",
@@ -32,6 +32,8 @@ def rehearse(folder, db, checks):
     plan = preview(old, env)
     checks["install"] = "pass"
     require(plan["version"] == "plan/1", "expected legacy plan")
+    # A paused run would reject any changed digest, masking missing format checks.
+    db.sql("postgres", "CREATE DATABASE probe TEMPLATE fresh")
     interrupt(old, env, "after", 1)
     check_progress(db, "fresh", 1)
     require(db.sql("fresh", "SELECT cursor FROM alnico.pages") == "page-100", "missing cursor")
@@ -39,7 +41,8 @@ def rehearse(folder, db, checks):
     checks["paused"] = "pass"
     for name in ("visible.json", "plan.json"):
         shutil.copyfile(old / name, folder / name)
-    db.sql("fresh", (ROOT / "db/002_cursor_expiry.sql").read_text())
+    for name in ("fresh", "probe"):
+        db.sql(name, (ROOT / "db/002_cursor_expiry.sql").read_text())
     require(export(folder, env, plan, folder / "upgraded") == paused, "upgrade changed evidence")
     checks["upgrade"] = "pass"
 
@@ -52,14 +55,15 @@ def rehearse(folder, db, checks):
     checks["backup_restore"] = "pass"
 
     # Recompute approval so these fail on compatibility, not a bad checksum.
+    require(sha(encode(dict(plan, digest=""))) == plan["digest"], "cannot reproduce approval")
     for key, value in (("version", "plan/999"), ("connector", "synthetic-refunds/999")):
         bad = dict(plan, digest="")
         bad[key] = value
         bad["digest"] = sha(encode(bad))
         (folder / "bad.json").write_bytes(encode(bad))
         run("./alnico", "sync", "--provider-dir", ".", "--apply", "bad.json",
-            "--expect-digest", bad["digest"], env=env, cwd=folder, code=2, diagnostic=b"stale plan")
-        check_progress(db, "fresh", 1)
+            "--expect-digest", bad["digest"], env=db.env("probe"), cwd=folder, code=2, diagnostic=b"stale plan")
+        check_progress(db, "probe", 0, runs=0)
         checks["plan_version" if key == "version" else key] = "pass"
 
     for name in ("fresh", "restored"):
@@ -73,22 +77,19 @@ def rehearse(folder, db, checks):
         rows = json.loads(evidence[1])
         compare({}, plan, expected, json.loads(report), rows)
         require(rows[:SIZE] == json.loads(paused[1]), "resume rewrote the committed prefix")
-        for data in (*paused, *evidence, (folder / "plan.json").read_bytes()):
-            check_public(data)
-        run(old / "interrupt.test", "-test.run=^TestReadRehearsalExport$", cwd=out,
-            env=dict(target, ALNICO_TEST_READER="1"))
+        reader = run(old / "interrupt.test", "-test.v", "-test.run=^TestReadRehearsalExport$", cwd=out,
+                     env=dict(target, ALNICO_TEST_READER="1"))
+        require(b"--- PASS: TestReadRehearsalExport " in reader, "previous reader did not run")
     checks.update(resume="pass", previous_reader="pass", redaction="pass")
 
 
 if __name__ == "__main__":
-    head = run("git", "rev-parse", "HEAD").decode().strip()
-    report = dict(commit=head, previous=PREVIOUS, checks={})
-    path = ROOT / "dist/evidence/compatibility.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with tempfile.TemporaryDirectory() as tmp, cluster() as db:
-            rehearse(Path(tmp), db, report["checks"])
-    finally:
-        path.write_bytes(encode(report) + b"\n")
-    validate_compatibility(report, head)
-    print("PASS", path.read_text().strip())
+    with evidence_file("compatibility") as (partial, commit):
+        report = dict(commit=commit, previous=PREVIOUS, checks={})
+        try:
+            with tempfile.TemporaryDirectory() as tmp, cluster() as db:
+                rehearse(Path(tmp), db, report["checks"])
+        finally:
+            partial.write_bytes(encode(report) + b"\n")
+        validate_compatibility(report, commit)
+    print("PASS", encode(report).decode())

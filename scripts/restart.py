@@ -72,6 +72,31 @@ def run(*cmd, cwd=ROOT, data=None, env=None, code=0, diagnostic=None):
     return result.stdout
 
 
+def head():
+    return run("git", "rev-parse", "HEAD").decode().strip()
+
+
+def candidate_head():
+    commit = head()
+    require(commit == os.getenv("GITHUB_SHA", commit), "checkout differs from workflow commit")
+    require(not run("git", "status", "--porcelain"), "candidate requires a clean checkout")
+    return commit
+
+
+@contextmanager
+def evidence_file(name):
+    target = ROOT / "dist/evidence" / f"{name}.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.unlink(missing_ok=True)
+    partial = target.with_suffix(".partial.json")
+    partial.unlink(missing_ok=True)
+    commit = head() if name == "subset" else candidate_head()
+    yield partial, commit
+    if name != "subset":
+        require(candidate_head() == commit, "checkout changed during rehearsal")
+    partial.replace(target)
+
+
 class Cluster:
     def __init__(self, container):
         self.container = container
@@ -123,7 +148,7 @@ def interrupt(folder, env, point, page):
         env=dict(env, ALNICO_TEST_FAULT=point, ALNICO_TEST_PAGE=str(page)))
 
 
-def check_progress(db, name, pages):
+def check_progress(db, name, pages, runs=1):
     # Use the disposable cluster owner so unexpected rows outside the scope
     # cannot disappear behind row-level security.
     actual = db.sql(name, f"""
@@ -135,7 +160,7 @@ def check_progress(db, name, pages):
                  AND scope='{encode(QUERY["scope"]).decode()}'::jsonb),
                (SELECT count(*) FROM alnico.observations);
     """)
-    require(actual == f"1|{pages}|{int(pages > 0)}|{pages}|{pages*SIZE}", f"expected {pages} durable pages, got {actual}")
+    require(actual == f"{runs}|{pages}|{int(pages > 0)}|{pages}|{pages*SIZE}", f"expected {pages} durable pages, got {actual}")
 
 
 def expected_report(plan, count):
@@ -151,15 +176,18 @@ def compare(result, plan, expected, report, rows):
     records = {row["record_id"] for row in rows}
     ids = {row["observation_id"] for row in rows}
     result["duplicates"] = len(rows) - min(len(records), len(ids))
-    require(not result["duplicates"] and None not in ids and "" not in ids, "duplicate or absent identity")
+    require(not result["duplicates"] and all(isinstance(i, str) and i.strip() for i in ids),
+            "duplicate or invalid identity")
     require(records == expected.keys(), "missing or extra refund")
     want = expected_report(plan, len(expected))
-    if report != want:
-        fields = [k for k in report.keys() | want.keys() if k not in report or k not in want or report[k] != want[k]]
-        raise ValueError(f"changed report fields: {fields}")
+    # Python treats True, 1 and 1.0 as equal. JSON distinguishes them.
+    fields = [k for k in report.keys() | want.keys() if k not in report or k not in want
+              or json.dumps(report[k], sort_keys=True) != json.dumps(want[k], sort_keys=True)]
+    require(not fields, f"changed report fields: {fields}")
     for row in rows:
         key = row["record_id"]
-        require(row == dict(expected[key], observation_id=row["observation_id"]), f"changed evidence for {key}")
+        require(type(row["amount_minor"]) is int and row == dict(expected[key], observation_id=row["observation_id"]),
+                f"changed evidence for {key}")
 
 
 def export(folder, env, plan, out):
@@ -209,22 +237,21 @@ def cases(full):
 
 
 def validate_matrix(report, commit, full):
-    require(report["commit"] == commit and report["seed"] == SEED and
-            report["records"] == PAGES * SIZE and report["pages"] == PAGES, "wrong matrix input")
+    inputs = [report["seed"], report["records"], report["pages"]]
+    require(report["commit"] == commit and encode(inputs) == encode([SEED, PAGES * SIZE, PAGES]),
+            "wrong matrix input")
     expected = [("clean", 0)] + cases(full)
     actual = [(r["point"], r["page"]) for r in report["results"]]
-    require(sorted(actual) == sorted(expected), "missing or repeated case")
+    require(all(type(page) is int for _, page in actual) and sorted(actual) == sorted(expected),
+            "missing or repeated case")
     for r in report["results"]:
         require(r["case"] == f'{r["point"]}_{r["page"]:03}' and r["verdict"] == "pass"
-                and r["duplicates"] == 0 and r["uncovered"] == COVERAGE[1:]
-                and 0 < r["seconds"] < float("inf"), f'invalid result for {r["case"]}')
+                and type(r["duplicates"]) is int and r["duplicates"] == 0 and r["uncovered"] == COVERAGE[1:]
+                and type(r["seconds"]) in (int, float) and 0 < r["seconds"] < float("inf"),
+                f'invalid result for {r["case"]}')
 
 
-def main(full):
-    commit = run("git", "rev-parse", "HEAD").decode().strip()
-    target = ROOT / "dist/evidence" / ("restart.json" if full else "subset.json")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.unlink(missing_ok=True)
+def main(full, partial, commit):
     report = dict(commit=commit, seed=SEED, pages=PAGES, records=PAGES * SIZE, results=[])
     with tempfile.TemporaryDirectory() as tmp, cluster() as db:
         folder = Path(tmp)
@@ -252,16 +279,18 @@ def main(full):
         def record(result):
             print(result["case"], result["verdict"], result["seconds"], flush=True)
             report["results"].append(result)
-            target.write_bytes(encode(report) + b"\n")
+            partial.write_bytes(encode(report) + b"\n")
 
         record(exercise(("clean", 0)))
         require(report["results"][0]["verdict"] == "pass", "clean scan failed")
         with ThreadPoolExecutor(max_workers=4) as pool:
             for result in pool.map(exercise, cases(full)):
                 record(result)
-        validate_matrix(report, commit, full)
+    validate_matrix(report, commit, full)
 
 
 if __name__ == "__main__":
     require(sys.argv[1:] in (["full"], ["subset"]), "expected full or subset")
-    main(sys.argv[1] == "full")
+    full = sys.argv[1] == "full"
+    with evidence_file("restart" if full else "subset") as (partial, commit):
+        main(full, partial, commit)

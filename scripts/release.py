@@ -6,7 +6,7 @@ import re
 import sys
 
 from compatibility import validate_compatibility
-from restart import ROOT, require, run, validate_matrix
+from restart import ROOT, candidate_head, require, validate_matrix
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 TAG = re.compile(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}(-rc\.[1-9][0-9]*)?")
@@ -32,10 +32,7 @@ def verify(folder, commit):
 
 
 def check():
-    head = run("git", "rev-parse", "HEAD").decode().strip()
-    require(head == os.getenv("GITHUB_SHA", head), "checkout differs from workflow commit")
-    require(not run("git", "status", "--porcelain"), "candidate requires a clean checkout")
-    verify(ROOT / "dist/evidence", head)
+    verify(ROOT / "dist/evidence", candidate_head())
 
 
 if __name__ == "__main__":

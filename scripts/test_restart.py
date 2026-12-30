@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import restart as r
 
@@ -21,8 +22,12 @@ class ComparisonTest(unittest.TestCase):
                                observation_id="obs_1").items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 r.compare({}, plan, expected, report, [dict(rows[0], **{key: value})] + rows[1:])
+        for changes in (dict(amount_minor=float(rows[0]["amount_minor"])), dict(observation_id=True),
+                        dict(observation_id=" ")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                r.compare({}, plan, expected, report, [dict(rows[0], **changes)] + rows[1:])
         for key, value in dict(coverage=r.COVERAGE[:1], imports=0, deliveries=1, checkpoint=0,
-                               repeats=1, traversal_complete=False).items():
+                               repeats=1, traversal_complete=1, inventory_counts={"initial": 100.0}).items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 r.compare({}, plan, expected, dict(report, **{key: value}), rows)
 
@@ -35,10 +40,30 @@ class ComparisonTest(unittest.TestCase):
         r.validate_matrix(report, "head", True)
         with self.assertRaises(ValueError):
             r.validate_matrix(report, "another", True)
+        for changes in (dict(page=False), dict(duplicates=False), dict(seconds=True)):
+            damaged = [dict(results[0], **changes)] + results[1:]
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                r.validate_matrix(dict(report, results=damaged), "head", True)
         for damaged in (results[1:], results[:-1], results[:-1] + results[:1],
                         results[1:] + [dict(results[0], verdict="fail")]):
             with self.assertRaises(ValueError):
                 r.validate_matrix(dict(report, results=damaged), "head", True)
+
+    def test_failed_rerun_cannot_leave_passing_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(r, "ROOT", Path(tmp)):
+            target = Path(tmp) / "dist/evidence/restart.json"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"old")
+            with patch.object(r, "run", side_effect=[b"head", b" M file"]), patch.dict(r.os.environ, GITHUB_SHA="head"):
+                with self.assertRaisesRegex(ValueError, "clean checkout"), r.evidence_file("restart"):
+                    self.fail("started from a dirty checkout")
+            self.assertFalse(target.exists())
+            with patch.object(r, "candidate_head", side_effect=["head", "new"]):
+                with self.assertRaisesRegex(ValueError, "checkout changed"):
+                    with r.evidence_file("restart") as (partial, commit):
+                        partial.write_bytes(commit.encode())
+            self.assertFalse(target.exists())
+            self.assertEqual(partial.read_bytes(), b"head")
 
 
 if __name__ == "__main__":
