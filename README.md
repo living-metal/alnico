@@ -78,7 +78,7 @@ Alnico compares occurrence times in UTC and retains the original offset in the o
 
 A late refund webhook in the supplied inventory appears under `webhooks` in the report. Its event ID stays with the webhook. The API observation keeps a null event ID.
 
-See [Contributing](CONTRIBUTING.md), [CI and releases](docs/ci-cd.md) and the [security policy](SECURITY.md).
+See [Contributing](CONTRIBUTING.md), [upgrade and restore](docs/upgrade.md), [CI and releases](docs/ci-cd.md) and the [security policy](SECURITY.md).
 
 
 ## Stripe test mode

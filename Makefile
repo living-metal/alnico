@@ -31,6 +31,7 @@ automation:
 	mise lock --check --platform $(PLATFORMS)
 	actionlint
 	shellcheck scripts/*.sh
+	python3 -B -m unittest discover -s scripts
 
 ci: lint test-race build automation
 	test "$$(bin/alnico version)" = "alnico dev ($(COMMIT))"
@@ -43,3 +44,12 @@ snapshot:
 .PHONY: demo
 demo: build
 	./scripts/demo.sh
+
+.PHONY: restart-subset candidate
+restart-subset:
+	python3 -B scripts/restart.py subset
+
+candidate:
+	python3 -B scripts/restart.py full
+	python3 -B scripts/compatibility.py
+	python3 -B scripts/release.py verify
