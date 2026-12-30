@@ -230,9 +230,12 @@ func TestOrderedRefundDebits(t *testing.T) {
 	}
 }
 
-func TestLegacyOrderedRepeat(t *testing.T) {
+func TestLegacyRepeats(t *testing.T) {
 	e, q, src := setup(t)
 	ctx := t.Context()
+	plain := src.Records[0]
+	plain.ID = "rf_plain"
+	src.Records = append(src.Records, plain)
 	src.Records[0].ProviderRevision = 2
 	src.Records[0].Status = "failed"
 	scan(ctx, t, e, q)
@@ -245,7 +248,7 @@ func TestLegacyOrderedRepeat(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := &p.Pages[0].Actions[0]
-		if d.Write != "repeat" || d.Relation != "stale" {
+		if d.Write != "repeat" || d.Relation != "stale" || p.Pages[0].Actions[1].Write != "repeat" {
 			t.Fatal(d)
 		}
 		// Old plans didn't record whether an ordered repeat was stale.
@@ -260,8 +263,11 @@ func TestLegacyOrderedRepeat(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, err := e.Export(ctx, p.ID)
-		if err != nil || len(out.Observations) != 1 || out.Observations[0].RevisionState != "unverified" || len(out.portableRefunds()) != 0 {
+		if err != nil || len(out.Observations) != 2 || out.Observations[0].RevisionState != "unverified" || out.Observations[1].RevisionState != "" {
 			t.Fatal(err, out)
+		}
+		if rows := out.portableRefunds(); len(rows) != 1 || rows[0].Source.RecordID != plain.ID || rows[0].Direction != "debit" || rows[0].Amount == nil || *rows[0].Amount != 500 {
+			t.Fatal(version, rows)
 		}
 	}
 }

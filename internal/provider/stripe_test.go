@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -77,12 +78,21 @@ func TestStripeRejectsBeforeSending(t *testing.T) {
 			t.Fatal("accepted invalid credential")
 		}
 	}
-	s := stripeScope()
-	s.Environment = "live"
-	if _, err := newStripe(t.Context(), s, testSecret, tr); err == nil {
-		t.Fatal("accepted live")
+	for _, bad := range []string{"live", "provider", "account"} {
+		s := stripeScope()
+		switch bad {
+		case "live":
+			s.Environment = "live"
+		case "provider":
+			s.Provider = "synthetic"
+		case "account":
+			s.Account = "demo"
+		}
+		if _, err := newStripe(t.Context(), s, testSecret, tr); err == nil {
+			t.Fatal("accepted invalid scope", s)
+		}
 	}
-	for _, target := range []string{"https://api.stripe.com.invalid/v1/refunds", "https://api.stripe.com/v1/charges", "http://api.stripe.com/v1/account", "https://api.stripe.com@evil.invalid/v1/account"} {
+	for _, target := range []string{"https://api.stripe.com.invalid/v1/refunds", "https://api.stripe.com/v1/charges", "http://api.stripe.com/v1/account", "https://api.stripe.com@evil.invalid/v1/account", "https://user@api.stripe.com/v1/account", "https://api.stripe.com/%761/account"} {
 		u, _ := url.Parse(target)
 		if _, err := stripeGet(t.Context(), tr, testSecret, u); err == nil {
 			t.Fatal(target)
@@ -152,6 +162,8 @@ func TestStripeInvalidPage(t *testing.T) {
 		{"1772582399", "1772582400"}, {"1772582399", "1772323199"}, {"1772582399", "1772323200"},
 		{`"has_more"`, `"wrong"`}, {`"list"`, `"charge"`}, {"pyr_z", "re_new"}, {"usd", "eur"}, {"225", "-1"},
 		{`"re_new"`, `"re_new","livemode":true`}, {`"re_new"`, `"re_new","account":"acct_other"`},
+		{`"list"`, `"list","account":"acct_other"`}, {`"list"`, `"list","livemode":true`},
+		{"/v1/refunds", "/v1/charges"}, {"re_new", "ch_new"}, {`"refund"`, `"charge"`},
 		{"pending", "unexpected"}, {"ch_sale", ""}, {"txn_z", "invalid"},
 	} {
 		body := strings.Replace(first, bad[0], bad[1], 1)
@@ -159,14 +171,6 @@ func TestStripeInvalidPage(t *testing.T) {
 		if _, err := s.Read(t.Context(), q, ""); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
-	}
-	for _, bound := range []*contract.Instant{&q.Start, &q.End} {
-		original := *bound
-		bound.Time = bound.Add(1)
-		if q.Validate() == nil {
-			t.Fatal("accepted fractional window", q.Window)
-		}
-		*bound = original
 	}
 }
 
@@ -180,6 +184,7 @@ func TestStripeReadBoundaries(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"newer than cursor", strings.Replace(last, "1772409600", "1772409601", 1), "records[0]: creation time"},
 		{"repeated cursor", strings.Replace(last, "re_a", "pyr_z", 1), "records[0]: repeated refund ID"},
+		{"null rows", `{"object":"list","url":"/v1/refunds","has_more":false,"data":null}`, "invalid provider page"},
 		{"missing rows", `{"object":"list","url":"/v1/refunds","has_more":true,"data":[]}`, "invalid provider page"},
 		{"currency", strings.Replace(last, "usd", "private", 1), "records[0]: unsupported currency"},
 		{"charge", strings.Replace(last, "ch_old", "private", 1), "records[1]: missing or unsupported charge"},
@@ -194,8 +199,18 @@ func TestStripeReadBoundaries(t *testing.T) {
 			}
 		})
 	}
-	s := Stripe{scope: q.Scope, asOf: q.Start, transport: stripeTransport(func(*http.Request) (*http.Response, error) { t.Fatal("requested future window"); return nil, nil })}
+	s := Stripe{scope: q.Scope, asOf: q.Start, transport: stripeTransport(func(*http.Request) (*http.Response, error) { t.Fatal("sent invalid request"); return nil, nil })}
 	if _, err := s.Read(t.Context(), q, ""); err == nil {
 		t.Fatal("accepted future window")
+	}
+	s.asOf = q.End
+	for _, invalid := range []string{"pyr_z", "ch_sale:1772409600", "re_a:invalid", "re_a:1772323199", "re_a:1772582400"} {
+		if _, err := s.Read(t.Context(), q, invalid); !errors.Is(err, ErrCursor) {
+			t.Fatal(invalid, err)
+		}
+	}
+	q.Scope.Tenant = "other"
+	if _, err := s.Read(t.Context(), q, ""); err == nil {
+		t.Fatal("accepted different tenant")
 	}
 }

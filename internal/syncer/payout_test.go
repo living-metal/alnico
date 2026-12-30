@@ -44,10 +44,30 @@ func TestScopedPayoutReport(t *testing.T) {
 	}
 	b, err := fs.ReadFile(os.DirFS(dir), "manifest.json")
 	var m Manifest
-	if err != nil || json.Unmarshal(b, &m) != nil || m.Files["payouts.json"] == "" {
-		t.Fatal(m, err)
+	payouts, readErr := fs.ReadFile(os.DirFS(dir), "payouts.json")
+	if err != nil || readErr != nil || json.Unmarshal(b, &m) != nil || m.Files["payouts.json"] != fmt.Sprintf("%x", sha256.Sum256(payouts)) {
+		t.Fatal(m, err, readErr)
+	}
+	metadata := func(src ReportSource, data []byte) []byte {
+		src.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+		header, _ := json.Marshal(src)
+		return header
+	}
+	// Keep the checksums valid so only the CSV parser can reject these.
+	for _, tc := range []struct{ name, from, to string }{
+		{"wrong header", "automatic_payout_id", "payout_id"},
+		{"broken row before reversal", "po_demo,txn_sale", "broken,row\npo_demo,txn_return,re_a,adjustment,usd,1.75\npo_demo,txn_sale"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(strings.Replace(string(raw), tc.from, tc.to, 1))
+			e := base
+			if err := e.AttachPayouts(metadata(src, data), data); err == nil || e.Payouts != nil {
+				t.Fatal("accepted invalid payout report", err, e.Payouts)
+			}
+		})
 	}
 	for _, tc := range []struct{ name, from, to string }{
+		{"invalid payout ID", "po_demo", "txn_demo"},
 		{"other category", ",refund,", ",adjustment,"},
 		{"missing transaction", "txn_a", ""},
 		{"same amount", "txn_a,re_a", "txn_b,re_b"}, {"transaction only", "re_a", ""}, {"other refund", "re_a", "re_b"},
@@ -68,9 +88,7 @@ func TestScopedPayoutReport(t *testing.T) {
 			if tc.name == "manual" {
 				src.PayoutType = "manual"
 			}
-			src.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
-			header, _ := json.Marshal(src)
-			if err := e.AttachPayouts(header, data); err != nil {
+			if err := e.AttachPayouts(metadata(src, data), data); err != nil {
 				t.Fatal(err)
 			}
 			if e.Payouts.Links[0].Ambiguous != (tc.name == "ambiguous" || strings.HasPrefix(tc.name, "reversal")) {
@@ -81,10 +99,20 @@ func TestScopedPayoutReport(t *testing.T) {
 			}
 		})
 	}
-	for _, key := range []string{"tenant_demo", "test", "stripe", "acct_demo", "itemized.7", src.SHA256} {
+	foreign := base
+	foreign.Observations = []Observation{obs}
+	foreign.Observations[0].Scope.Tenant = "another"
+	if err := foreign.AttachPayouts(meta, raw); err == nil || foreign.Payouts != nil {
+		t.Fatal("accepted cross-tenant observation")
+	}
+	for _, bad := range [][2]string{
+		{"tenant_demo", "other"}, {"test", "other"}, {"stripe", "other"}, {"acct_demo", "other"},
+		{"itemized.7", "itemized.6"}, {src.SHA256, strings.Repeat("0", 64)}, {"frr_demo", ""}, {"automatic", ""},
+	} {
 		e := base
-		if err := e.AttachPayouts([]byte(strings.Replace(string(meta), key, "other", 1)), raw); err == nil || e.Payouts != nil {
-			t.Fatal(key)
+		invalid := strings.Replace(string(meta), bad[0], bad[1], 1)
+		if err := e.AttachPayouts([]byte(invalid), raw); err == nil || e.Payouts != nil {
+			t.Fatal(bad)
 		}
 	}
 }

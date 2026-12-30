@@ -217,13 +217,24 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 		t.Fatal("export changed the recovery report")
 	}
 	b, err := root.ReadFile("out/beryl.json")
+	type ref struct{ Namespace, ID string }
 	var observations []struct {
-		Source struct {
+		References []ref                              `json:"references"`
+		Extensions map[string]struct{ Status string } `json:"extensions"`
+		Source     struct {
 			ID string `json:"record_id"`
 		} `json:"source"`
 	}
 	if err != nil || json.Unmarshal(b, &observations) != nil || len(observations) != 2 || observations[0].Source.ID != "pyr_z" || observations[1].Source.ID != "re_a" {
 		t.Fatal(err, string(b))
+	}
+	for i, want := range [][]ref{
+		{{"provider.sale", "py_sale"}, {"provider.balance_transaction", "txn_z"}},
+		{{"provider.sale", "ch_sale"}, {"provider.balance_transaction", "txn_a"}},
+	} {
+		if !slices.Equal(observations[i].References, want) || observations[i].Extensions["alnico"].Status != "succeeded" {
+			t.Fatal("missing Stripe evidence", observations[i])
+		}
 	}
 	b, err = root.ReadFile("out/payouts.json")
 	var evidence syncer.PayoutEvidence

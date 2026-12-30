@@ -135,8 +135,12 @@ func TestPayout17Handoffs(t *testing.T) {
 		t.Fatal(string(raw))
 	}
 	r := rows[0]
-	if r.ID != out.Observations[0].ID || r.Source.EventID != nil || r.Source.Channel != "provider_api" || r.Tenant != q.Scope.Tenant || r.Source.Account != q.Scope.Account || r.Source.Provider != q.Scope.Provider || r.Environment != q.Scope.Environment || r.Direction != "debit" || !reflect.DeepEqual(r.References, []reference{{"provider.sale", "ch_017"}}) {
+	if r.ID != out.Observations[0].ID || r.Version != BerylCandidate || r.Source.EventID != nil || r.Source.Channel != "provider_api" || r.Tenant != q.Scope.Tenant || r.Source.Account != q.Scope.Account || r.Source.Provider != q.Scope.Provider || r.Environment != q.Scope.Environment || r.Direction != "debit" || !reflect.DeepEqual(r.References, []reference{{"provider.sale", "ch_017"}}) {
 		t.Fatal(r)
+	}
+	o := out.Observations[0]
+	if !r.Source.Observed.Equal(o.Observed.Time) || !r.Source.Occurred.Equal(o.Occurred.Time) || r.Extensions["alnico"].Action != o.Action {
+		t.Fatal("changed observation provenance", r)
 	}
 	checkSettlement(t, r, q.Scope)
 }
@@ -168,9 +172,8 @@ func checkSettlement(t *testing.T, r portable, scope contract.Scope) {
 		t.Fatal("incomplete files")
 	}
 	type entry struct {
-		kind          string
-		amount        int64
-		observationID string
+		kind   string
+		amount int64
 	}
 	entries := map[string]entry{}
 	var providerTotal, ledgerTotal int64
@@ -215,20 +218,11 @@ func checkSettlement(t *testing.T, r portable, scope contract.Scope) {
 	}
 	deposit := cents(b[5])
 	refund, ok := entries[r.Source.RecordID]
-	if !ok || r.Kind != refund.kind || r.Kind != "refund" || r.ID == "" || r.Currency != "USD" || r.Amount == nil || refund.amount != -*r.Amount {
+	if !ok || r.Source.RecordID != "rf_018" || r.Kind != refund.kind || r.Kind != "refund" || r.ID == "" || r.Currency != "USD" || r.Amount == nil || refund.amount != -*r.Amount {
 		t.Fatal("unmatched API evidence")
 	}
-	refund.observationID = r.ID
-	entries[r.Source.RecordID] = refund
-	if entries["rf_018"].observationID != r.ID || len(entries) != 3 {
-		t.Fatal("refund duplicated or detached")
-	}
-	var after int64
-	for _, row := range entries {
-		after += row.amount
-	}
-	if after != providerTotal || providerTotal != 1875 || ledgerTotal != 1875 || deposit != 1870 || after-deposit != 5 {
-		t.Fatal(providerTotal, ledgerTotal, deposit, after)
+	if providerTotal != 1875 || ledgerTotal != 1875 || deposit != 1870 || providerTotal-deposit != 5 {
+		t.Fatal(providerTotal, ledgerTotal, deposit)
 	}
 }
 
