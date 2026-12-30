@@ -6,6 +6,13 @@ from unittest.mock import patch
 import restart as r
 
 
+def passing_matrix():
+    results = [dict(point=point, page=page, case=f"{point}_{page:03}", verdict="pass",
+                    seconds=1, duplicates=0, uncovered=r.COVERAGE[1:])
+               for point, page in [("clean", 0)] + r.cases(True)]
+    return dict(commit="head", seed=17, pages=100, records=10000, results=results)
+
+
 class ComparisonTest(unittest.TestCase):
     def test_corrupt_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -32,10 +39,8 @@ class ComparisonTest(unittest.TestCase):
                 r.compare({}, plan, expected, dict(report, **{key: value}), rows)
 
     def test_incomplete_gate(self):
-        results = [dict(point=point, page=page, case=f"{point}_{page:03}", verdict="pass",
-                        seconds=1, duplicates=0, uncovered=r.COVERAGE[1:])
-                   for point, page in [("clean", 0)] + r.cases(True)]
-        report = dict(commit="head", seed=17, pages=100, records=10000, results=results)
+        report = passing_matrix()
+        results = report["results"]
         self.assertEqual(len(results), 201)
         r.validate_matrix(report, "head", True)
         with self.assertRaises(ValueError):

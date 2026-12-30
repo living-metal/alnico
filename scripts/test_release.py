@@ -5,6 +5,7 @@ from pathlib import Path
 import compatibility
 import release
 import restart
+from test_restart import passing_matrix
 
 
 class PolicyTest(unittest.TestCase):
@@ -35,6 +36,24 @@ class PolicyTest(unittest.TestCase):
         del checks["upgrade"]
         with self.assertRaises(ValueError):
             compatibility.validate_compatibility(report, "head")
+
+    def test_package_stages_only_verified_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            stage = folder / "stage"
+            stage.mkdir()
+            matrix = restart.encode(passing_matrix()) + b"\n"
+            (folder / "restart.json").write_bytes(matrix)
+            checks = dict.fromkeys(compatibility.CHECKS, "pass")
+            report = restart.encode(dict(commit="head", previous=compatibility.PREVIOUS, checks=checks))
+            (folder / "compatibility.json").write_bytes(report)
+            with self.assertRaises(ValueError):
+                release.verify(folder, "other", stage)
+            self.assertEqual(list(stage.iterdir()), [])
+            release.verify(folder, "head", stage)
+            (folder / "restart.json").write_bytes(b"{}")
+            self.assertEqual((stage / "restart.json").read_bytes(), matrix)
+            self.assertEqual((stage / "compatibility.json").read_bytes(), report)
 
     def test_redaction(self):
         for data in (b"error: page-100", b"rk_test_rehearsal", b"postgres://app", b"local_matrix"):

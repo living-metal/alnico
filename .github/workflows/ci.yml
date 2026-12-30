@@ -117,4 +117,4 @@ jobs:
           done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --draft --prerelease="$PRERELEASE" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" \
-            checksums.txt restart.json compatibility.json alnico_*.tar.gz
+            checksums.txt restart.json compatibility.json alnico_"${GITHUB_REF_NAME}"_{linux,darwin}_{amd64,arm64}.tar.gz

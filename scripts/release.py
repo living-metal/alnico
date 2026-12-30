@@ -4,9 +4,10 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 from compatibility import validate_compatibility
-from restart import ROOT, candidate_head, require, validate_matrix
+from restart import ROOT, candidate_head, head, require, validate_matrix
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 TAG = re.compile(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}(-rc\.[1-9][0-9]*)?")
@@ -26,13 +27,14 @@ def policy(event, ref_type, name):
     return "snapshot", "subset"
 
 
-def verify(folder, commit):
-    validate_matrix(json.loads((folder / "restart.json").read_bytes()), commit, True)
-    validate_compatibility(json.loads((folder / "compatibility.json").read_bytes()), commit)
-
-
-def check():
-    verify(ROOT / "dist/evidence", candidate_head())
+def verify(folder, commit, stage=None):
+    matrix = (folder / "restart.json").read_bytes()
+    compatibility = (folder / "compatibility.json").read_bytes()
+    validate_matrix(json.loads(matrix), commit, True)
+    validate_compatibility(json.loads(compatibility), commit)
+    if stage is not None:
+        (stage / "restart.json").write_bytes(matrix)
+        (stage / "compatibility.json").write_bytes(compatibility)
 
 
 if __name__ == "__main__":
@@ -41,10 +43,14 @@ if __name__ == "__main__":
                             os.environ["GITHUB_REF_NAME"])
         print(f"kind={kind}\nmode={mode}")
     elif sys.argv[1:] == ["verify"]:
-        check()
-    elif len(sys.argv) == 3 and sys.argv[1] == "package":
-        if sys.argv[2] != "snapshot":
+        verify(ROOT / "dist/evidence", candidate_head())
+    elif len(sys.argv) == 4 and sys.argv[1] == "package":
+        if sys.argv[2] == "snapshot":
+            print(head())
+        else:
             tag_kind(sys.argv[2])
-            check()
+            commit = candidate_head()
+            verify(ROOT / "dist/evidence", commit, Path(sys.argv[3]))
+            print(commit)
     else:
-        sys.exit("expected policy, verify or package VERSION")
+        sys.exit("expected policy, verify or package VERSION STAGE")
