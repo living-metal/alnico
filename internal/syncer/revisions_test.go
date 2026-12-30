@@ -103,6 +103,14 @@ func TestRevisionOrderAndConflictHistory(t *testing.T) {
 		if p.Pages[0].Actions[0].Relation != wantRelation || len(conflict.Report.Conflicts) != 1 || len(conflict.Observations) != count || !conflict.Report.Partial() {
 			t.Fatal(p, conflict)
 		}
+		if len(conflict.portableRefunds()) != 0 {
+			t.Fatal("conflicted refund exported as a debit")
+		}
+		for _, o := range conflict.Observations {
+			if !o.Conflict || o.RevisionState != "" {
+				t.Fatal("invalid conflict metadata", o)
+			}
+		}
 		e = newClient(t, e)
 		for _, r := range []provider.Refund{src.Records[0], original} {
 			src.Records[0] = r
@@ -162,6 +170,134 @@ func TestOffsetIndependentRevisions(t *testing.T) {
 		p, out := scan(ctx, t, e, q)
 		if !p.Partial() || !out.Report.Partial() || len(out.Observations) != 2 {
 			t.Fatal(out)
+		}
+	}
+}
+
+func TestOrderedRefundDebits(t *testing.T) {
+	for _, scenario := range []string{"late", "superseded", "same page", "next page", "both succeeded"} {
+		t.Run(scenario, func(t *testing.T) {
+			e, q, src := setup(t)
+			ctx := t.Context()
+			src.Now = func() time.Time { return q.End.Time }
+			older, newer := src.Records[0], src.Records[0]
+			older.ProviderRevision, older.Status = 1, "succeeded"
+			newer.ProviderRevision, newer.Status = 2, "failed"
+			switch scenario {
+			case "late":
+				src.Records = []provider.Refund{newer}
+				scan(ctx, t, e, q)
+				src.Records = []provider.Refund{older}
+			case "superseded":
+				src.Records = []provider.Refund{older}
+				initial, first := scan(ctx, t, e, q)
+				src.Records = []provider.Refund{newer}
+				scan(ctx, t, e, q)
+				historical, err := e.Export(ctx, initial.ID)
+				if err != nil || len(first.portableRefunds()) != 1 || !reflect.DeepEqual(first, historical) {
+					t.Fatal("later run rewrote earlier evidence", err)
+				}
+				src.Records = []provider.Refund{older}
+			default:
+				if scenario == "next page" {
+					src.Limit = 1
+				}
+				if scenario == "both succeeded" {
+					newer.Status = "succeeded"
+				}
+				src.Records = []provider.Refund{older, newer}
+			}
+			for range 2 {
+				_, out := scan(ctx, t, e, q)
+				if out.Report.Partial() || len(out.Observations) != len(src.Records) {
+					t.Fatal(out)
+				}
+				for _, o := range out.Observations {
+					if (o.RevisionState == "stale") != (o.ProviderRevision == 1) {
+						t.Fatal("unexpected revision state", o)
+					}
+				}
+				rows := out.portableRefunds()
+				if newer.Status == "succeeded" {
+					if len(rows) != 1 || rows[0].Extensions["alnico"].Revision != newer.RevisionKey() {
+						t.Fatal(rows)
+					}
+				} else if len(rows) != 0 {
+					t.Fatal("outdated refund exported as a debit", rows)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyRepeats(t *testing.T) {
+	e, q, src := setup(t)
+	ctx := t.Context()
+	plain := src.Records[0]
+	plain.ID = "rf_plain"
+	src.Records = append(src.Records, plain)
+	src.Records[0].ProviderRevision = 2
+	src.Records[0].Status = "failed"
+	scan(ctx, t, e, q)
+	src.Records[0].ProviderRevision = 1
+	src.Records[0].Status = "succeeded"
+	scan(ctx, t, e, q)
+	for _, version := range []string{"plan/1", "plan/2"} {
+		p, err := e.Preview(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &p.Pages[0].Actions[0]
+		if d.Write != "repeat" || d.Relation != "stale" || p.Pages[0].Actions[1].Write != "repeat" {
+			t.Fatal(d)
+		}
+		// Old plans didn't record whether an ordered repeat was stale.
+		p.Version = version
+		d.Relation = ""
+		p.Pages[0].Digest = p.Pages[0].digest("")
+		p.Digest = p.digest()
+		if _, err = e.Apply(ctx, p, p.Digest, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = e.Apply(ctx, p, "", p.ID); err != nil {
+			t.Fatal(err)
+		}
+		out, err := e.Export(ctx, p.ID)
+		if err != nil || len(out.Observations) != 2 || out.Observations[0].RevisionState != "unverified" || out.Observations[1].RevisionState != "" {
+			t.Fatal(err, out)
+		}
+		if rows := out.portableRefunds(); len(rows) != 1 || rows[0].Source.RecordID != plain.ID || rows[0].Direction != "debit" || rows[0].Amount == nil || *rows[0].Amount != 500 {
+			t.Fatal(version, rows)
+		}
+	}
+}
+
+func TestLegacyNewerImport(t *testing.T) {
+	for _, version := range []string{"plan/1", "plan/2"} {
+		e, q, src := setup(t)
+		ctx := t.Context()
+		src.Records[0].ProviderRevision, src.Records[0].Status = 1, "pending"
+		scan(ctx, t, e, q)
+		src.Records[0].ProviderRevision, src.Records[0].Status = 2, "succeeded"
+		p, err := e.Preview(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := p.Pages[0].Actions[0]; d.Write != "import" || d.Relation != "newer" {
+			t.Fatal(d)
+		}
+		// Both legacy formats bound the newer relation on imports.
+		p.Version = version
+		p.Digest = p.digest()
+		if _, err = e.Apply(ctx, p, p.Digest, ""); err != nil {
+			t.Fatal(version, err)
+		}
+		out, err := e.Export(ctx, p.ID)
+		if err != nil || out.Report.Imports != 1 || len(out.Observations) != 1 || out.Observations[0].RevisionState != "" {
+			t.Fatal(version, out, err)
+		}
+		if rows := out.portableRefunds(); len(rows) != 1 || rows[0].Direction != "debit" || rows[0].Extensions["alnico"].Revision != src.Records[0].RevisionKey() {
+			t.Fatal(version, rows)
 		}
 	}
 }

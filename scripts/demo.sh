@@ -63,7 +63,15 @@ scan first
 run=$(jq -r .run_id "$out/first.report")
 partial "${sync_args[@]}" --resume "$run" --plan "$out/first.json" > "$out/resume.report"
 cmp "$out/first.report" "$out/resume.report"
-partial export --run "$run" --out "$out/evidence" > "$out/export.report"
+partial export --beryl --run "$run" --out "$out/evidence" > "$out/export.report"
+jq -e --slurpfile observations "$out/evidence/observations.json" '
+  .[0] as $b | $observations[0][0] as $o |
+  $b.schema_version == "beryl.observation/0.1" and $b.observation_id == $o.observation_id and
+  $b.source.record_id == $o.record_id and ($b.source | has("provider_event_id")) and
+  $b.source.provider_event_id == null and $b.source.channel == "provider_api" and
+  $b.amount_minor == 500 and $b.currency == "USD" and $b.direction == "debit" and
+  $b.references == [{"namespace":"provider.sale","id":"ch_017"}]
+' "$out/evidence/beryl.json" >/dev/null
 scan overlap
 scan denied --deny-until 2026-03-02T00:00:00Z
 

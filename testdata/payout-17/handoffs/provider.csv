@@ -1,0 +1,4 @@
+tenant_id,environment,provider,account_id,payout_id,record_id,kind,amount_minor,currency,occurred_at
+tenant_demo,test,synthetic,demo,payout_17,ch_017,sale,2450,USD,2026-03-01T10:00:00Z
+tenant_demo,test,synthetic,demo,payout_17,fee_017,fee,75,USD,2026-03-01T10:01:00Z
+tenant_demo,test,synthetic,demo,payout_17,rf_018,refund,500,USD,2026-03-02T13:30:00Z

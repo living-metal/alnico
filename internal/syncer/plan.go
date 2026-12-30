@@ -1,4 +1,4 @@
-// Package syncer coordinates synthetic refund scans and reviewed page writes.
+// Package syncer coordinates refund scans and reviewed page writes.
 package syncer
 
 import (
@@ -21,7 +21,8 @@ import (
 const MaxPlan = 4 << 20
 const (
 	planLegacy  = "plan/1" // Repeats the scope, kind and source on every webhook.
-	planVersion = "plan/2"
+	planCompact = "plan/2" // Compact receipts, no ordering evidence for repeats.
+	planVersion = "plan/3" // Also binds stale repeats to the approved page.
 )
 const profile = "synthetic-refunds/1"
 
@@ -88,11 +89,18 @@ func normalized(q contract.Request) contract.Request {
 	return q
 }
 
-func queryKey(q contract.Request) string { return profile + "/" + contract.Digest(normalized(q)) }
+func connector(q contract.Request) string {
+	if q.Scope.Provider == "stripe" {
+		return provider.StripeProfile
+	}
+	return profile
+}
+
+func queryKey(q contract.Request) string { return connector(q) + "/" + contract.Digest(normalized(q)) }
 
 // New plans store UTC bounds. Previously approved plans must keep advancing
 // their original offset-specific checkpoint, including after a restart.
-func (p Plan) checkpointKey() string { return profile + "/" + contract.Digest(p.Query) }
+func (p Plan) checkpointKey() string { return p.Connector + "/" + contract.Digest(p.Query) }
 
 func (e Engine) fingerprint() string {
 	if e.Inventory == nil {
@@ -103,7 +111,7 @@ func (e Engine) fingerprint() string {
 func (p Plan) digest() string { p.Digest = ""; return contract.Digest(p) }
 
 func (e Engine) Check(p Plan, approved string) error {
-	if p.ID == "" || (p.Version != planVersion && p.Version != planLegacy) || p.Connector != profile || len(p.Pages) == 0 || p.Checkpoint < 0 ||
+	if p.ID == "" || (p.Version != planVersion && p.Version != planCompact && p.Version != planLegacy) || p.Connector != connector(p.Query) || len(p.Pages) == 0 || p.Checkpoint < 0 ||
 		p.Query.Scope != e.DB.Scope || p.Query.Validate() != nil || p.Inventory != e.fingerprint() ||
 		approved == "" || approved != p.Digest || approved != p.digest() {
 		return ErrStale
@@ -115,7 +123,11 @@ func summarize(version string, page provider.Page, idx recovery.Index, inv *inve
 	s := Summary{VisibilityPending: page.VisibilityPending, From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
 	seen := map[string]bool{}
 	for _, r := range page.Records {
-		s.Actions = append(s.Actions, idx.Decide(inv, r.Record, r.RevisionKey(), r.ProviderRevision))
+		d := idx.Decide(inv, r.Record, r.RevisionKey(), r.ProviderRevision)
+		if version != planVersion && d.Write == "repeat" {
+			d.Relation = "" // Preserve the page digest of a previously approved plan.
+		}
+		s.Actions = append(s.Actions, d)
 		seen[r.ID] = true
 	}
 	rows := inv.Webhooks(seen)
@@ -165,7 +177,7 @@ func (e Engine) PreviewRescan(ctx context.Context, q contract.Request, previous 
 	if err != nil {
 		return Plan{}, err
 	}
-	p := Plan{RescanOf: previous, ID: rand.Text(), Version: planVersion, Connector: profile, Query: q, Inventory: e.fingerprint()}
+	p := Plan{RescanOf: previous, ID: rand.Text(), Version: planVersion, Connector: connector(q), Query: q, Inventory: e.fingerprint()}
 	if e.Inventory != nil {
 		coverage := e.Inventory.Coverage
 		p.InventoryCoverage = &coverage
@@ -230,7 +242,7 @@ func (e Engine) checkRescan(ctx context.Context, q contract.Request, previous st
 	if err != nil {
 		return err
 	}
-	if old.Query.Scope != q.Scope || old.Query.Resource != q.Resource || old.Query.TimeField != q.TimeField || q.Start.After(old.Query.Start.Time) || q.End.Before(old.Query.End.Time) {
+	if old.Connector != connector(q) || old.Query.Scope != q.Scope || old.Query.Resource != q.Resource || old.Query.TimeField != q.TimeField || q.Start.After(old.Query.Start.Time) || q.End.Before(old.Query.End.Time) {
 		return errors.New("rescan must include the entire expired window")
 	}
 	return nil
@@ -260,7 +272,10 @@ func (e Engine) readPages(ctx context.Context, q contract.Request) ([]provider.P
 		if len(pages) > 0 && (page.VisibilityPending != pages[0].VisibilityPending || !page.From.Equal(pages[0].From.Time) || !page.AsOf.Equal(pages[0].AsOf.Time)) {
 			return nil, nil, ErrStale
 		}
-		for _, r := range page.Records {
+		for i, r := range page.Records {
+			if q.Scope.Provider == "stripe" && seen[r.ID] {
+				return nil, nil, fmt.Errorf("page %d records[%d]: repeated refund ID", len(pages)+1, i)
+			}
 			minSize += len(r.ID) + 64
 			if minSize > MaxPlan {
 				return nil, nil, errors.New("plan too large: narrow the window")

@@ -87,9 +87,15 @@ func (p Plan) report(n int) Report {
 	}
 	if r.Complete {
 		r.Unconfirmed = p.Unconfirmed
-		r.Next = "export"
-		if r.Partial() {
+		switch {
+		case p.Connector == provider.StripeProfile && len(r.Conflicts) > 0:
+			r.Next = "review conflicts, then export"
+		case p.Connector == provider.StripeProfile:
+			r.Next = "export and review unknown coverage"
+		case r.Partial():
 			r.Next = "review conflicts and rescan uncovered intervals"
+		default:
+			r.Next = "export"
 		}
 	}
 	return r
@@ -98,12 +104,14 @@ func (p Plan) report(n int) Report {
 type Observation struct {
 	Version string `json:"schema_version"`
 	provider.Refund
-	ID       string           `json:"observation_id"`
-	Channel  string           `json:"channel"`
-	EventID  *string          `json:"provider_event_id"`
-	Observed contract.Instant `json:"observed_at"`
-	Revision string           `json:"revision"`
-	Action   string           `json:"action"`
+	ID            string           `json:"observation_id"`
+	Channel       string           `json:"channel"`
+	EventID       *string          `json:"provider_event_id"`
+	Observed      contract.Instant `json:"observed_at"`
+	Revision      string           `json:"revision"`
+	Action        string           `json:"action"`
+	RevisionState string           `json:"revision_state,omitempty"`
+	Conflict      bool             `json:"conflict,omitempty"` // Set on export for every revision in this run's conflict set.
 }
 
 // The plan ID is the run ID, known to the caller even if the first response
@@ -201,6 +209,10 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			return p.staleReport(n), ErrStale
 		}
 		// Never expand reviewed coverage as the source clock advances.
+		observed := page.Received
+		if observed.IsZero() {
+			observed = page.AsOf
+		}
 		page.AsOf, page.From = want.AsOf, want.From
 		ids := make([]string, len(page.Records))
 		for i, r := range page.Records {
@@ -233,7 +245,7 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 				if d.Write == "repeat" {
 					continue
 				}
-				obs := Observation{Version: "observation/1", Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: page.AsOf, Revision: d.Revision, Action: d.Write}
+				obs := Observation{Version: "observation/1", Refund: page.Records[i], ID: rand.Text(), Channel: "provider_api", Observed: observed, Revision: d.Revision, Action: d.Write}
 				batch.Queue(`insert into alnico.observations(id,record_id,revision,action,payload)
  values($1,$2,$3,$4,$5)`, obs.ID, d.ID, d.Revision, d.Write, obs)
 			}

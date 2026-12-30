@@ -36,3 +36,22 @@ func TestRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStripeRequest(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/stripe/request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ParseRequest(raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][2]string{
+		{"created_at", "occurred_at"}, {"test", "live"},
+		{"01T00:00:00Z", "01T00:00:00.1Z"}, {"04T00:00:00Z", "04T00:00:00.1Z"},
+		{"2026-03-01", "1969-12-31"},
+	} {
+		if _, err := ParseRequest([]byte(strings.Replace(string(raw), bad[0], bad[1], 1))); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}

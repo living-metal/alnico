@@ -1,0 +1,2 @@
+tenant_id,environment,bank_account,deposit_id,settlement_reference,amount_minor,currency,value_date
+tenant_demo,test,bank_demo,dep_022,settle_17,1870,USD,2026-03-03

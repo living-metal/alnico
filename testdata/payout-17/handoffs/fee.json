@@ -1,0 +1,4 @@
+{
+  "scope": {"tenant_id":"tenant_demo","environment":"test","provider":"synthetic","account_id":"demo"},
+  "kind":"fee","record_id":"fee_017","source":"fee_file","currency":"USD","amount_minor":75
+}

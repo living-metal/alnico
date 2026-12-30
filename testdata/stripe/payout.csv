@@ -1,0 +1,3 @@
+automatic_payout_id,balance_transaction_id,source_id,reporting_category,currency,gross
+po_demo,txn_a,re_a,refund,usd,-1.75
+po_demo,txn_sale,ch_sale,charge,usd,24.50

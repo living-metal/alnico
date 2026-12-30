@@ -58,21 +58,7 @@ func scopeFromEnv() (contract.Scope, error) {
 	return s, nil
 }
 
-func syncCommand(ctx context.Context, args []string, out io.Writer) error {
-	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	apply := flags.String("apply", "", "")
-	resume := flags.String("resume", "", "")
-	planPath := flags.String("plan", "", "")
-	digest := flags.String("expect-digest", "", "")
-	previous := flags.String("rescan-of", "", "")
-	preview := flags.Bool("preview", false, "")
-	request := flags.String("request", "", "")
-	inventoryPath := flags.String("inventory", "", "")
-	planOut := flags.String("plan-out", "", "")
-	dir := flags.String("provider-dir", "", "")
-	asOf := flags.String("as-of", "", "")
-	deny := flags.String("deny-until", "", "")
+func parseFlags(flags *flag.FlagSet, args []string) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errUsage
 	}
@@ -86,7 +72,32 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	if empty != "" {
 		return fmt.Errorf("--%s requires a non-empty value", empty)
 	}
-	if *dir == "" {
+	return nil
+}
+
+func syncCommand(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	apply := flags.String("apply", "", "")
+	resume := flags.String("resume", "", "")
+	planPath := flags.String("plan", "", "")
+	digest := flags.String("expect-digest", "", "")
+	previous := flags.String("rescan-of", "", "")
+	preview := flags.Bool("preview", false, "")
+	request := flags.String("request", "", "")
+	inventoryPath := flags.String("inventory", "", "")
+	planOut := flags.String("plan-out", "", "")
+	stripe := flags.Bool("stripe-test", false, "")
+	dir := flags.String("provider-dir", "", "")
+	asOf := flags.String("as-of", "", "")
+	deny := flags.String("deny-until", "", "")
+	if err := parseFlags(flags, args); err != nil {
+		return err
+	}
+	if *stripe && (*dir != "" || *asOf != "" || *deny != "") {
+		return errUsage
+	}
+	if !*stripe && *dir == "" {
 		return errors.New("--provider-dir required: select the synthetic snapshot explicitly")
 	}
 	scope, err := scopeFromEnv()
@@ -141,30 +152,24 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	}
-	src, err := provider.Load(os.DirFS(*dir), nil)
-	if err != nil {
-		return errors.New("cannot load synthetic provider")
+	if *stripe != (scope.Provider == "stripe") || q.Validate() != nil {
+		return errors.New("request does not match the selected provider or time field")
 	}
-	now := src.VisibleAt.Time
-	if *asOf != "" {
-		now, err = time.Parse(time.RFC3339, *asOf)
+	var read provider.Reader
+	if *stripe {
+		read = provider.StripeReader(scope, os.Getenv("ALNICO_STRIPE_TEST_KEY"))
+	} else {
+		read, err = syntheticReader(*dir, *asOf, *deny)
 		if err != nil {
-			return errors.New("invalid as-of")
+			return err
 		}
 	}
-	if *deny != "" {
-		src.DenyUntil.Time, err = time.Parse(time.RFC3339, *deny)
-		if err != nil {
-			return errors.New("invalid deny-until")
-		}
-	}
-	src.Now = func() time.Time { return now }
 	db, err := openDB(ctx, scope)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = db.Conn.Close(ctx) }()
-	e := syncer.Engine{DB: db, Inventory: inv, Read: src.Read}
+	e := syncer.Engine{DB: db, Inventory: inv, Read: read}
 	if !*preview {
 		report, err := e.Apply(ctx, plan, *digest, *resume)
 		if report.ID != "" {
@@ -209,8 +214,13 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("export", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	id := flags.String("run", "", "")
+	beryl := flags.Bool("beryl", false, "")
+	payout := flags.String("payout-report", "", "")
 	dir := flags.String("out", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *id == "" || *dir == "" {
+	if err := parseFlags(flags, args); err != nil {
+		return err
+	}
+	if *id == "" || *dir == "" {
 		return errUsage
 	}
 	scope, err := scopeFromEnv()
@@ -227,6 +237,20 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if *payout != "" {
+		meta, err := input(*payout+".json", syncer.MaxPlan)
+		if err != nil {
+			return err
+		}
+		data, err := input(*payout, maxInventory)
+		if err != nil {
+			return err
+		}
+		if err = evidence.AttachPayouts(meta, data); err != nil {
+			return err
+		}
+	}
+	evidence.IncludeBeryl = *beryl
 	if err = evidence.Write(*dir); err != nil {
 		return errors.New("cannot write evidence: use an unused directory")
 	}
@@ -237,4 +261,26 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 		return errPartial
 	}
 	return nil
+}
+
+func syntheticReader(dir, asOf, deny string) (provider.Reader, error) {
+	src, err := provider.Load(os.DirFS(dir), nil)
+	if err != nil {
+		return nil, errors.New("cannot load synthetic provider")
+	}
+	now := src.VisibleAt.Time
+	if asOf != "" {
+		now, err = time.Parse(time.RFC3339, asOf)
+		if err != nil {
+			return nil, errors.New("invalid as-of")
+		}
+	}
+	if deny != "" {
+		src.DenyUntil.Time, err = time.Parse(time.RFC3339, deny)
+		if err != nil {
+			return nil, errors.New("invalid deny-until")
+		}
+	}
+	src.Now = func() time.Time { return now }
+	return src.Read, nil
 }

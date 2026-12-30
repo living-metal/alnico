@@ -47,6 +47,9 @@ func (idx Index) Decide(f *inventory.RefundIndex, r contract.Record, rev string,
 	if prior, found := versions[rev]; found {
 		d.Revision = prior.Stored
 		d.Write = "repeat"
+		if order > 0 && order < highest {
+			d.Relation = "stale"
+		}
 	} else {
 		if len(versions) > 0 {
 			switch {

@@ -8,6 +8,7 @@ import (
 )
 
 func TestRun(t *testing.T) {
+	t.Setenv("ALNICO_DATABASE_URL", "")
 	const usage = "Usage: alnico [help|version|sync|export]\n"
 	for _, tc := range []struct {
 		name   string
@@ -21,6 +22,7 @@ func TestRun(t *testing.T) {
 		{"version", []string{"--version"}, 0, "alnico dev (unknown)\n", ""},
 		{"unknown command", []string{"invalid", "--cursor=private"}, 2, "", usage},
 		{"unexpected argument", []string{"version", "private"}, 2, "", usage},
+		{"empty payout report", []string{"export", "--run", "run-id", "--out", "unused", "--payout-report", ""}, 2, "", "--payout-report requires a non-empty value\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer

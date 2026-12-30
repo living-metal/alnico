@@ -122,6 +122,34 @@ func TestReadOnlyPreview(t *testing.T) {
 	}
 }
 
+func TestObsoleteConnector(t *testing.T) {
+	e, q, _ := setup(t)
+	ctx := t.Context()
+	p, err := e.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model an approved plan from a connector with its own checkpoint.
+	p.Connector = "synthetic-refunds/0"
+	p.Checkpoint = 0
+	p.Digest = p.digest()
+	if e.Check(p, p.Digest) == nil {
+		t.Fatal("accepted an obsolete connector")
+	}
+	if _, _, err = e.start(ctx, p, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Export(ctx, p.ID); err == nil {
+		t.Fatal("exported an obsolete run under the current connector")
+	}
+	if err = e.expire(ctx, p.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.PreviewRescan(ctx, q, p.ID); err == nil {
+		t.Fatal("rescanned an expired run with a different connector")
+	}
+}
+
 func TestVisibilityAndInventoryCoverage(t *testing.T) {
 	e, q, src := setup(t)
 	ctx := t.Context()

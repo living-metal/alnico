@@ -1,15 +1,11 @@
-// Package provider exposes a bounded, read-only synthetic refund source.
+// Package provider exposes a bounded, read-only refund source.
 package provider
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +14,7 @@ import (
 )
 
 type Refund struct {
+	BalanceTransaction string `json:"balance_transaction_id,omitempty"`
 	contract.Record
 	Status           string           `json:"status,omitempty"`
 	ProviderRevision int64            `json:"provider_revision,omitempty"`
@@ -32,6 +29,7 @@ func (r Refund) RevisionKey() string {
 }
 
 type Page struct {
+	Received          contract.Instant `json:"-"` // Local receipt time, independent of the reviewed coverage bound.
 	VisibilityPending bool             `json:"visibility_pending,omitempty"`
 	From              contract.Instant `json:"available_from"`
 	AsOf              contract.Instant `json:"as_of"`
@@ -127,111 +125,5 @@ func (s *Synthetic) Read(_ context.Context, q contract.Request, cursor string) (
 	return p, nil
 }
 
-// ServeHTTP implements only the synthetic refund endpoint.
-func (s *Synthetic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "GET" || r.URL.Path != "/refunds" {
-		http.NotFound(w, r)
-		return
-	}
-	q, err := contract.ParseRequest([]byte(r.URL.Query().Get("query")))
-	if err != nil {
-		w.WriteHeader(400)
-		return
-	}
-	p, err := s.Read(r.Context(), q, r.URL.Query().Get("cursor"))
-	if err != nil {
-		if errors.Is(err, ErrCursor) {
-			w.WriteHeader(http.StatusGone)
-			return
-		}
-		w.WriteHeader(422)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(p)
-}
-
-// HTTP connects to a local synthetic server. Credentials and redirects are unsupported.
-func HTTP(origin string) Reader {
-	return httpReader(origin, 5*time.Second, 12*time.Second)
-}
-
 var ErrSnapshot = errors.New("snapshot changed: check --provider-dir and resume with the reviewed source")
 var ErrCursor = errors.New("invalid or expired cursor: preview a new window with overlap")
-
-func httpReader(origin string, timeout, budget time.Duration) Reader {
-	client := http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return func(ctx context.Context, q contract.Request, cursor string) (Page, error) {
-		u, err := url.Parse(origin)
-		if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil || u.Path != "" {
-			return Page{}, errors.New("expected local synthetic provider")
-		}
-		raw, err := json.Marshal(q)
-		if err != nil {
-			return Page{}, err
-		}
-		u.Path = "/refunds"
-		u.RawQuery = url.Values{"query": {string(raw)}, "cursor": {cursor}}.Encode()
-		ctx, cancel := context.WithTimeout(ctx, budget)
-		defer cancel()
-		deadline, _ := ctx.Deadline()
-		for attempt := range 3 {
-			page, delay, err := fetch(ctx, &client, u.String(), q)
-			if err == nil || delay < 0 || attempt == 2 || delay >= time.Until(deadline) {
-				return page, err
-			}
-			select {
-			case <-ctx.Done():
-				return Page{}, ctx.Err()
-			case <-time.After(delay):
-			}
-		}
-		return Page{}, errUnavailable
-	}
-}
-
-var errUnavailable = errors.New("provider unavailable: retry from the safe checkpoint")
-
-// A negative delay marks a permanent failure. Never forward a transport
-// error to the operator: the request URL contains the opaque cursor.
-func fetch(ctx context.Context, client *http.Client, endpoint string, q contract.Request) (Page, time.Duration, error) {
-	const backoff = 100 * time.Millisecond
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return Page{}, -1, errors.New("invalid provider request")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return Page{}, backoff, errUnavailable
-	}
-	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusGone:
-		return Page{}, -1, ErrCursor
-	case 408, 429, 500, 502, 503, 504:
-		delay := backoff
-		if hint := resp.Header.Get("Retry-After"); hint != "" {
-			if seconds, err := strconv.ParseUint(hint, 10, 32); err == nil {
-				delay = time.Duration(seconds) * time.Second
-			} else if when, err := http.ParseTime(hint); err == nil {
-				delay = max(0, time.Until(when))
-			} else {
-				delay = -1
-			}
-		}
-		return Page{}, delay, fmt.Errorf("HTTP %d: %w", resp.StatusCode, errUnavailable)
-	default:
-		return Page{}, -1, fmt.Errorf("provider returned HTTP %d: check request and preview again", resp.StatusCode)
-	}
-	const limit = 1 << 20
-	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return Page{}, backoff, errUnavailable
-	}
-	var p Page
-	if len(b) > limit || contract.Decode(b, &p) != nil || p.Validate(q) != nil {
-		return Page{}, -1, errors.New("invalid provider page: check source and preview again")
-	}
-	return p, 0, nil
-}
