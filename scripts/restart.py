@@ -17,6 +17,10 @@ QUERY = json.loads((ROOT / "testdata/payout-17/request.json").read_bytes())
 AS_OF = "2026-03-03T09:00:00Z"
 PAGES = 100
 SIZE = 100
+COVERAGE = [
+    dict(start=QUERY["start"], end_exclusive=AS_OF, status="covered"),
+    dict(start=AS_OF, end_exclusive=QUERY["end_exclusive"], status="unknown"),
+]
 
 
 def require(condition, message):
@@ -42,7 +46,9 @@ def generate(folder, count=PAGES * SIZE):
                    amount_minor=(i * 7919 + SEED) % 100003, currency="USD",
                    sale_id=f"ch_{i // 2:05}", occurred_at="2026-03-02T13:30:00Z")
         records.append(row)
-        expected[row["record_id"]] = dict(row, revision=sha(encode(row)))
+        expected[row["record_id"]] = dict(row, revision=sha(encode(row)), schema_version="observation/1",
+                                          channel="provider_api", provider_event_id=None,
+                                          observed_at=AS_OF, action="import")
     (folder / "visible.json").write_bytes(encode(dict(as_of=AS_OF, records=records, next_cursor=None)))
     (folder / "request.json").write_bytes(encode(QUERY))
     return expected
@@ -113,13 +119,45 @@ def check_progress(db, name, pages):
     actual = db.sql(name, """
         SELECT (SELECT count(*) FROM alnico.runs),
                (SELECT count(*) FROM alnico.pages),
+               (SELECT count(*) FROM alnico.checkpoints),
                (SELECT coalesce(sum(revision),0) FROM alnico.checkpoints),
                (SELECT count(*) FROM alnico.observations);
     """)
-    require(actual == f"1|{pages}|{pages}|{pages*SIZE}", f"expected {pages} durable pages, got {actual}")
+    require(actual == f"1|{pages}|{int(pages > 0)}|{pages}|{pages*SIZE}", f"expected {pages} durable pages, got {actual}")
 
 
-def scan(db, folder, plan, expected, fault):
+def expected_report(plan, count):
+    return dict(schema_version="report/1", deliveries=0, run_id=plan["plan_id"], query=QUERY,
+                plan_digest=plan["digest"], as_of=AS_OF, checkpoint=count // SIZE,
+                committed_pages=count // SIZE, traversal_complete=True, imports=count, repeats=0,
+                inventory_counts={"initial": count}, conflicts=[], coverage=COVERAGE,
+                unconfirmed=[], next_step="review conflicts and rescan uncovered intervals")
+
+
+def compare(result, plan, expected, report, rows):
+    result["uncovered"] = [i for i in report["coverage"] if i["status"] != "covered"]
+    records = {row["record_id"] for row in rows}
+    ids = {row["observation_id"] for row in rows}
+    result["duplicates"] = len(rows) - min(len(records), len(ids))
+    require(not result["duplicates"] and None not in ids and "" not in ids, "duplicate or absent identity")
+    require(records == expected.keys(), "missing or extra refund")
+    want = expected_report(plan, len(expected))
+    if report != want:
+        fields = [k for k in report.keys() | want.keys() if k not in report or k not in want or report[k] != want[k]]
+        raise ValueError(f"changed report fields: {fields}")
+    for row in rows:
+        key = row["record_id"]
+        require(row == dict(expected[key], observation_id=row["observation_id"]), f"changed evidence for {key}")
+
+
+def export(folder, env, plan, out):
+    report = run("./alnico", "export", "--run", plan["plan_id"], "--out", out,
+                 cwd=folder, env=env, code=3)
+    require(report == (out / "report.json").read_bytes(), "export changed report")
+    return report, (out / "observations.json").read_bytes(), (out / "manifest.json").read_bytes()
+
+
+def scan(db, folder, plan, expected, fault, result):
     point, page = fault
     name = f"{point}_{page:03}"
     db.sql("postgres", f"CREATE DATABASE {name} TEMPLATE fresh")
@@ -132,17 +170,15 @@ def scan(db, folder, plan, expected, fault):
             check_progress(db, name, page - (point == "before"))
             args = ["--resume", plan["plan_id"], "--plan", "plan.json"]
         report = run("./alnico", "sync", "--provider-dir", ".", *args, cwd=folder, env=env, code=3)
-        check_progress(db, name, PAGES)
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            out = Path(tmp) / "out"
-            exported = run("./alnico", "export", "--run", plan["plan_id"], "--out", out,
-                           cwd=folder, env=env, code=3)
-            require(exported == report, "export changed report")
-            rows = json.loads((out / "observations.json").read_bytes())
-            require(len(rows) == len(expected) and
-                    {(r["record_id"], r["revision"]) for r in rows} ==
-                    {(key, r["revision"]) for key, r in expected.items()}, "unexpected revision set")
-        print(name, "PASS", flush=True)
+            evidence = export(folder, env, plan, Path(tmp) / "first")
+            require(report == evidence[0], "apply and export disagree")
+            compare(result, plan, expected, json.loads(report), json.loads(evidence[1]))
+            retry = run("./alnico", "sync", "--provider-dir", ".", "--resume", plan["plan_id"],
+                        "--plan", "plan.json", cwd=folder, env=env, code=3)
+            require(retry == report and export(folder, env, plan, Path(tmp) / "again") == evidence,
+                    "stored evidence changed on retry")
+        check_progress(db, name, PAGES)
     finally:
         db.sql("postgres", f"DROP DATABASE {name} WITH (FORCE)")
 
@@ -152,7 +188,24 @@ def cases(full):
             for point in ("before", "after")]
 
 
+def validate_matrix(report, commit, full):
+    require(report["commit"] == commit and report["seed"] == SEED and
+            report["records"] == PAGES * SIZE and report["pages"] == PAGES, "wrong matrix input")
+    expected = [("clean", 0)] + cases(full)
+    actual = [(r["point"], r["page"]) for r in report["results"]]
+    require(sorted(actual) == sorted(expected), "missing or repeated case")
+    for r in report["results"]:
+        require(r["case"] == f'{r["point"]}_{r["page"]:03}' and r["verdict"] == "pass"
+                and r["duplicates"] == 0 and r["uncovered"] == COVERAGE[1:]
+                and 0 < r["seconds"] < float("inf"), f'invalid result for {r["case"]}')
+
+
 def main(full):
+    commit = run("git", "rev-parse", "HEAD").decode().strip()
+    target = ROOT / "dist" / "evidence" / "restart.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.unlink(missing_ok=True)
+    report = dict(commit=commit, seed=SEED, pages=PAGES, records=PAGES * SIZE, results=[])
     with tempfile.TemporaryDirectory() as tmp, cluster() as db:
         folder = Path(tmp)
         build(folder)
@@ -162,9 +215,30 @@ def main(full):
         plan = preview(folder, db.env("fresh"))
         require(len(plan["pages"]) == PAGES and all(len(p["actions"]) == SIZE for p in plan["pages"]),
                 "unexpected page boundaries")
-        scan(db, folder, plan, expected, ("clean", 0))
+        def exercise(fault):
+            point, page = fault
+            start = time.monotonic()
+            result = dict(case=f"{point}_{page:03}", point=point, page=page, verdict="fail",
+                          duplicates=None, uncovered=None)
+            try:
+                scan(db, folder, plan, expected, fault, result)
+                result["verdict"] = "pass"
+            except Exception as error:
+                print(result["case"], error, file=sys.stderr)
+            result["seconds"] = round(time.monotonic() - start, 4)
+            return result
+
+        def record(result):
+            print(result["case"], result["verdict"], result["seconds"], flush=True)
+            report["results"].append(result)
+            target.write_bytes(encode(report) + b"\n")
+
+        record(exercise(("clean", 0)))
+        require(report["results"][0]["verdict"] == "pass", "clean scan failed")
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda fault: scan(db, folder, plan, expected, fault), cases(full)))
+            for result in pool.map(exercise, cases(full)):
+                record(result)
+        validate_matrix(report, commit, full)
 
 
 if __name__ == "__main__":
