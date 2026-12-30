@@ -171,6 +171,13 @@ def expected_report(plan, count):
                 unconfirmed=[], next_step="review conflicts and rescan uncovered intervals")
 
 
+def check_fields(name, actual, expected):
+    # Python treats True, 1 and 1.0 as equal. JSON distinguishes them.
+    fields = [k for k in actual.keys() | expected.keys() if k not in actual or k not in expected
+              or json.dumps(actual[k], sort_keys=True) != json.dumps(expected[k], sort_keys=True)]
+    require(not fields, f"changed {name} fields: {fields}")
+
+
 def compare(result, plan, expected, report, rows):
     result["uncovered"] = [i for i in report["coverage"] if i["status"] != "covered"]
     records = {row["record_id"] for row in rows}
@@ -179,11 +186,7 @@ def compare(result, plan, expected, report, rows):
     require(not result["duplicates"] and all(isinstance(i, str) and i.strip() for i in ids),
             "duplicate or invalid identity")
     require(records == expected.keys(), "missing or extra refund")
-    want = expected_report(plan, len(expected))
-    # Python treats True, 1 and 1.0 as equal. JSON distinguishes them.
-    fields = [k for k in report.keys() | want.keys() if k not in report or k not in want
-              or json.dumps(report[k], sort_keys=True) != json.dumps(want[k], sort_keys=True)]
-    require(not fields, f"changed report fields: {fields}")
+    check_fields("report", report, expected_report(plan, len(expected)))
     for row in rows:
         key = row["record_id"]
         require(type(row["amount_minor"]) is int and row == dict(expected[key], observation_id=row["observation_id"]),
@@ -198,10 +201,10 @@ def export(folder, env, plan, out):
     manifest = (out / "manifest.json").read_bytes()
     check_public(observations)
     check_public(manifest)
-    require(json.loads(manifest) == dict(schema_version="evidence/1", connector="synthetic-refunds/1",
-            query=QUERY, run_id=plan["plan_id"], partial=True, coverage=json.loads(report)["coverage"],
-            sha256={"report.json": sha(report), "observations.json": sha(observations)}),
-            "incorrect export manifest")
+    expected = dict(schema_version="evidence/1", connector="synthetic-refunds/1", query=QUERY,
+                    run_id=plan["plan_id"], partial=True, coverage=json.loads(report)["coverage"],
+                    sha256={"report.json": sha(report), "observations.json": sha(observations)})
+    check_fields("manifest", json.loads(manifest), expected)
     return report, observations, manifest
 
 

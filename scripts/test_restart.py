@@ -38,6 +38,19 @@ class ComparisonTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 r.compare({}, plan, expected, dict(report, **{key: value}), rows)
 
+    def test_manifest_requires_a_boolean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            report = r.encode(dict(coverage=r.COVERAGE))
+            (out / "report.json").write_bytes(report)
+            (out / "observations.json").write_bytes(b"[]")
+            manifest = dict(schema_version="evidence/1", connector="synthetic-refunds/1", query=r.QUERY,
+                            run_id="run", partial=1, coverage=r.COVERAGE,
+                            sha256={"report.json": r.sha(report), "observations.json": r.sha(b"[]")})
+            (out / "manifest.json").write_bytes(r.encode(manifest))
+            with patch.object(r, "run", return_value=report), self.assertRaisesRegex(ValueError, "manifest"):
+                r.export(out, {}, dict(plan_id="run"), out)
+
     def test_incomplete_gate(self):
         report = passing_matrix()
         results = report["results"]
