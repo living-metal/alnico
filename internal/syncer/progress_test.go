@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"reflect"
 	"strings"
@@ -11,22 +12,22 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/provider"
 )
 
-// Interrupt the actual PostgreSQL connection. In the lost-reply case the
-// server has sent a commit response but pgx never receives any of it.
-type interruptedConn struct {
-	net.Conn
+// Intercept the first message of the COMMIT reply after TLS decoding.
+// Let PostgreSQL errors through so a serialization failure can retry.
+type interruptedReader struct {
+	io.Reader
 	loseReply atomic.Bool
 }
 
-func (c *interruptedConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	if n > 0 && c.loseReply.Swap(false) {
-		_ = c.Close()
+func (r *interruptedReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if n > 0 && r.loseReply.Swap(false) && b[0] == 'C' { // CommandComplete
 		return 0, net.ErrClosed
 	}
 	return n, err
@@ -49,13 +50,12 @@ func TestUnknownCommit(t *testing.T) {
 			client, wire := faultClient(t, e)
 			commits := 0
 			partial, err := client.apply(ctx, p, p.Digest, "", func(at string) {
-				if at != "before" {
-					return
+				if at == "after" {
+					commits++
 				}
-				commits++
-				if commits == 2 {
+				if at == "before" && commits == 1 {
 					if point == "before" {
-						_ = wire.Close()
+						_ = client.DB.Conn.PgConn().Conn().Close()
 					} else {
 						wire.loseReply.Store(true)
 					}
@@ -229,18 +229,13 @@ func TestRejectInconsistentProgress(t *testing.T) {
 	}
 }
 
-func faultClient(t *testing.T, e Engine) (Engine, *interruptedConn) {
+func faultClient(t *testing.T, e Engine) (Engine, *interruptedReader) {
 	t.Helper()
 	config := e.DB.Conn.Config()
-	dial := config.DialFunc
-	var wire *interruptedConn
-	config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		wire = &interruptedConn{Conn: conn}
-		return wire, nil
+	var wire *interruptedReader
+	config.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		wire = &interruptedReader{Reader: r}
+		return pgproto3.NewFrontend(wire, w)
 	}
 	client := e
 	conn, err := pgx.ConnectConfig(t.Context(), config)
@@ -266,7 +261,7 @@ func TestUnknownRunCreation(t *testing.T) {
 			r, err := client.apply(ctx, p, p.Digest, "", func(at string) {
 				if at == "created" {
 					if point == "before" {
-						_ = wire.Close()
+						_ = client.DB.Conn.PgConn().Conn().Close()
 					} else {
 						wire.loseReply.Store(true)
 					}
