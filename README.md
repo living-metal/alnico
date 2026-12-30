@@ -55,7 +55,7 @@ Review the JSON on stdout. Save its `digest` and `plan_id` independently as `DIG
 
 ## Recover from a failed page
 
-The synthetic HTTP reader allows three attempts per page, five seconds per attempt and 12 seconds overall. It honors `Retry-After` within that budget and limits responses to 1 MiB. The CLI reads the local snapshot directly.
+The Stripe reader allows three attempts per request, five seconds per attempt and 12 seconds overall. It honors `Retry-After` within that budget and limits responses to 1 MiB. The synthetic CLI reads the local snapshot directly. Only tests use the synthetic HTTP server.
 
 - When `commit_unknown` is true, follow `next_step`. If the connection drops while creating the run, reconnect and repeat `--apply` with the same plan and approval digest. This works whether the run exists or creation rolled back. If a page commit is uncertain, reconnect and resume with the original plan. Alnico checks the stored page results and continues from the first uncommitted page. A finished run returns the same report.
 - New previews use UTC window bounds. Equivalent offsets share a checkpoint. Resume older plans with the original file to keep their existing checkpoint. New plans use format `plan/2`, which stores webhook evidence compactly under `webhook_receipts`. Approved `plan/1` files still apply, resume and export.

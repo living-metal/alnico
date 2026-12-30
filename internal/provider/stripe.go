@@ -75,7 +75,7 @@ func stripeGet(ctx context.Context, tr http.RoundTripper, key string, u *url.URL
 	req.Header.Set("Stripe-Version", stripeVersion)
 	req.Header.Set("Authorization", "Bearer "+key)
 	client := http.Client{Timeout: 5 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return getPage(req, &client, 12*time.Second, false)
+	return getPage(req, &client, 12*time.Second)
 }
 
 var refundID = regexp.MustCompile(`^(re|pyr)_[A-Za-z0-9]+$`)
