@@ -1,8 +1,21 @@
-# Alnico v0.7.0 support matrix
+# Alnico v1 support matrix
+
+The latest v1 release is supported. Supported features follow the promise in the [reference](reference.md#what-v1-promises). Experimental ones can change in any release.
+
+## Supported
 
 | Boundary | Version and evidence | Limits |
 | --- | --- | --- |
-| Synthetic refunds | `synthetic-refunds/1`, Payout 17, PostgreSQL 16. The local CLI and archive demos exercise recovery. | Synthetic USD only. |
+| Synthetic refunds | `synthetic-refunds/1`, Payout 17. The [demo](https://github.com/living-metal/alnico/blob/main/scripts/demo.sh) runs preview, apply, resume, overlap, a denied day and export from source and from an archive. | Synthetic USD only. |
+| Restart | [200 process interruptions](https://github.com/living-metal/alnico/blob/main/docs/ci-cd.md#rehearse-and-release) over 10,000 refunds and 100 pages, compared with independent expectations on every commit to `main`. | One interruption per run, synthetic data. |
+| Upgrade and restore | [Compatibility rehearsal](upgrade.md#rehearsal-scope) from schema 001 with a paused run. | One previous client. No down migrations. |
+| Database | PostgreSQL 16 in CI, the demo and both rehearsals. | No other version tested. |
+| Platforms | Archives for Linux and macOS on amd64 and arm64. CI checks the metadata of all four and runs Linux amd64. | The other three are built. CI does not run them. |
+
+## Experimental
+
+| Boundary | Version and evidence | Limits |
+| --- | --- | --- |
 | Stripe test account | [API 2025-03-31.basil](https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-subscription-current-period-start-and-end), `stripe-refunds/1`. Offline HTTP expectations and CLI tests with simulated responses. | No account-backed verification. No live, Connect, non-USD, expanded charges or refunds without a charge. |
 | Payout membership | [payout_reconciliation.itemized.7](https://docs.stripe.com/reports/payout-reconciliation), supplied six-column CSV with scoped metadata. Offline fixtures only. | No report creation, automatic downloads, bank inference or manual payout assignment. |
 | Beryl | [example/1](https://github.com/living-metal/beryl/blob/929a2d27f070b2e79cd307319f154519c8c53ac0/examples/observation-example.json) migrated in a test. Export candidate `beryl.observation/0.1` follows [Bronze's mapper](https://github.com/living-metal/bronze/blob/0f161792df52b9860b6eb61a8c86460cdaf09ec7/internal/ledger/beryl.go). | Beryl has no published candidate validator at this pin. Alnico tests its local reader and writer. No general-purpose legacy import. |

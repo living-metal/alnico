@@ -8,11 +8,14 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/provider"
@@ -108,6 +111,68 @@ func TestStripeAccountMismatch(t *testing.T) {
 	code := run([]string{"sync", "--stripe-test", "--preview", "--request", dir + "/request", "--plan-out", dir + "/plan"}, io.Discard, &diag)
 	if code != 2 || !strings.Contains(diag.String(), "unexpected Stripe account") || transport.calls != 1 || !transport.lastRead.IsZero() {
 		t.Fatal(code, diag.String(), transport.calls, transport.lastRead)
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Run each failure through the CLI. A retry must be safe and leave no plan.
+func TestRetryableFailures(t *testing.T) {
+	q, transport := setupStripe(t)
+	dsn, err := url.Parse(os.Getenv("ALNICO_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withParam := func(key, value string) string {
+		u := *dsn
+		params := u.Query()
+		params.Set(key, value)
+		u.RawQuery = params.Encode()
+		return u.String()
+	}
+	client := rand.Text() // Terminate only this test's connection.
+	for _, tc := range []struct {
+		name, dsn, stderr string
+		code              int
+		fail              transportFunc
+	}{
+		{"provider outage", dsn.String(), "provider unavailable", 5, func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: http.NoBody}, nil
+		}},
+		{"dropped connection", withParam("application_name", client), "database unavailable", 5, func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/refunds" {
+				admin, err := pgx.Connect(r.Context(), dsn.String())
+				if err != nil {
+					return nil, err
+				}
+				_, err = admin.Exec(r.Context(), "select pg_terminate_backend(pid) from pg_stat_activity where application_name=$1", client)
+				if closeErr := admin.Close(r.Context()); err != nil || closeErr != nil {
+					return nil, errors.Join(err, closeErr)
+				}
+			}
+			return transport.RoundTrip(r)
+		}},
+		{"unknown database", withParam("dbname", "alnico_missing"), "check ALNICO_DATABASE_URL", 2, transport.RoundTrip},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALNICO_DATABASE_URL", tc.dsn)
+			http.DefaultTransport = tc.fail
+			dir := t.TempDir()
+			b, _ := json.Marshal(q)
+			if err := os.WriteFile(dir+"/request", b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var out, diag bytes.Buffer
+			code := run([]string{"sync", "--stripe-test", "--preview", "--request", dir + "/request", "--plan-out", dir + "/plan"}, &out, &diag)
+			if code != tc.code || out.Len() != 0 || !strings.Contains(diag.String(), tc.stderr) {
+				t.Fatal(code, out.String(), diag.String())
+			}
+			if _, err := os.Stat(dir + "/plan"); !os.IsNotExist(err) {
+				t.Fatal("failed preview left a plan", err)
+			}
+		})
 	}
 }
 
@@ -241,7 +306,7 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 	out.Reset()
 	diag.Reset()
 	var stale syncer.Report
-	if code := run(resumeArgs, &out, &diag); code != 2 || !strings.Contains(diag.String(), "stale plan") || json.Unmarshal(out.Bytes(), &stale) != nil || stale.Checkpoint != stopped.Checkpoint || stale.Pages != stopped.Pages {
+	if code := run(resumeArgs, &out, &diag); code != 4 || !strings.Contains(diag.String(), "stale plan") || json.Unmarshal(out.Bytes(), &stale) != nil || stale.Checkpoint != stopped.Checkpoint || stale.Pages != stopped.Pages {
 		t.Fatal(code, out.String(), diag.String())
 	}
 

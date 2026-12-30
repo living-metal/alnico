@@ -34,8 +34,11 @@ func (r *interruptedReader) Read(b []byte) (int, error) {
 }
 
 func TestUnknownCommit(t *testing.T) {
-	for _, point := range []string{"before", "lost reply"} {
-		t.Run(point, func(t *testing.T) {
+	// Exit 5 tells operators to repeat the interrupted command, so repeating
+	// either one must recover the run.
+	for _, name := range []string{"before/resume", "before/apply", "lost reply/resume", "lost reply/apply"} {
+		t.Run(name, func(t *testing.T) {
+			point, retry, _ := strings.Cut(name, "/")
 			ctx := t.Context()
 			e, q, src := setup(t)
 			src.Limit = 1
@@ -77,7 +80,11 @@ func TestUnknownCommit(t *testing.T) {
 				calls++
 				return src.Read(ctx, q, cursor)
 			}
-			resumed, err := e.Apply(ctx, p, "", p.ID)
+			approved, id := "", p.ID
+			if retry == "apply" {
+				approved, id = p.Digest, ""
+			}
+			resumed, err := e.Apply(ctx, p, approved, id)
 			if err != nil || !resumed.Complete || calls != 3-want || resumed.Imports != 2 || resumed.Repeats != 1 || resumed.Checkpoint != 17 {
 				t.Fatal(resumed, calls, err)
 			}

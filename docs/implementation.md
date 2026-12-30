@@ -2,7 +2,7 @@
 
 Proposed for review · 28 December 2026 · [Product brief](../BRIEF.md) · [CI and releases](ci-cd.md)
 
-The first useful result is a restartable import of one refund and a report showing which periods remain unknown. Build that path with local files and PostgreSQL before adding a provider account. Use a local HTTP server to test request failures. The CLI now supports the synthetic workflow described in the [operator guide](../README.md). The contracts are provisional. The sequence below records the proposed scope and acceptance tests.
+The first useful result is a restartable import of one refund and a report showing which periods remain unknown. Build that path with local files and PostgreSQL before adding a provider account. Use a local HTTP server to test request failures. The CLI now supports the synthetic workflow described in the [operator guide](../README.md). The [v1 reference](reference.md) defines the supported contracts and replaces the proposals here where they differ. The sequence below records the proposed scope and acceptance tests.
 
 ## Brief review
 
@@ -145,5 +145,8 @@ Each item is a proposed reviewable change. Start with 1.1. After the contract te
 | Beryl adoption | Keep `example/1` unchanged and test a migration to a pinned candidate. Keep Alnico’s plan and checkpoint formats private to Alnico. | Before freezing the public export, require agreement on identity, exact money and scope. Avoid a circular dependency on Beryl’s final tag. |
 | Adjacent products | Keep a local inventory, deterministic server and independent expected output. Add Bronze, Lamprum and Hematite one boundary at a time. | Claim interoperability only for product versions actually run together. |
 | Scheduled lookback | Require an explicit bounded window. No automatic scheduler in v1. | Measure late visibility and missed changes on synthetic and connector cases before proposing a default. |
-| Stripe support | Target test-mode refunds and one supplied report format. Keep production credentials and writes out of scope. | Decide before the release candidate whether fixture-only verification warrants an experimental label. Require an account-backed read before claiming live verification. |
+| Stripe support | Target test-mode refunds and one supplied report format. Label both experimental in v1, because only simulated responses have been tested. Keep production credentials and writes out of scope. | Require an account-backed read before removing the label. |
+| Beryl export | Label `--beryl` experimental in v1. | Beryl publishes a candidate that Alnico can validate against. |
+| Exit codes | Split temporary failures (5) and outdated approvals (4) from other failures (2) before v1 fixes their meaning. | A script needs to tell apart two failures that share a code. |
+| Names | Alnico for the product and `alnico` for the command. Confirmed by the maintainer on 30 December 2026. | A trademark review finds a conflict before v1.0.0 is published. |
 | Approval scope | Stop on a changed page and preserve prior commits. | If operators need atomic approval across an entire moving window, evaluate a staged snapshot separately before changing the commit contract. |

@@ -62,7 +62,7 @@ def rehearse(folder, db, checks):
         bad["digest"] = sha(encode(bad))
         (folder / "bad.json").write_bytes(encode(bad))
         run("./alnico", "sync", "--provider-dir", ".", "--apply", "bad.json",
-            "--expect-digest", bad["digest"], env=db.env("probe"), cwd=folder, code=2, diagnostic=b"stale plan")
+            "--expect-digest", bad["digest"], env=db.env("probe"), cwd=folder, code=4, diagnostic=b"stale plan")
         check_progress(db, "probe", 0, runs=0)
         checks["plan_version" if key == "version" else key] = "pass"
 

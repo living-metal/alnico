@@ -53,7 +53,7 @@ for archive in "${expected_archives[@]}"; do
   arch=${rest#*_}
 
   listing=$(tar -tzf "$path")
-  for required in alnico README.md LICENSE db/001_recovery.sql db/002_cursor_expiry.sql docs/support.md docs/upgrade.md testdata/payout-17/request.json testdata/stripe/request.json; do
+  for required in alnico README.md LICENSE db/001_recovery.sql db/002_cursor_expiry.sql docs/reference.md docs/support.md docs/upgrade.md testdata/payout-17/request.json testdata/stripe/request.json; do
     if ! grep -Fxq "$required" <<<"$listing"; then
       echo "$archive: missing $required" >&2
       exit 1

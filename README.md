@@ -4,7 +4,7 @@
 
 **Find the missing records.** Preview provider history against a local inventory, import reviewed pages into PostgreSQL and resume after interruption.
 
-This development build reads synthetic USD refunds and has an opt-in Stripe test-mode reader. Only offline fixtures have been exercised. The [product brief](BRIEF.md) and [implementation plan](docs/implementation.md) describe the path to v1.0.0.
+Alnico reads synthetic USD refunds. An experimental reader covers Stripe test mode and has only met simulated responses. Scripts can rely on the [v1 reference](docs/reference.md) for commands, exit codes and formats. The [support matrix](docs/support.md) lists what was tested.
 
 ## Recover Payout 17
 
@@ -48,12 +48,14 @@ Review the JSON on stdout. Save its `digest` and `plan_id` independently as `DIG
 - Omit inventory on every invocation for an initial import. A supplied empty inventory makes a different claim.
 - Synthetic sync commands require `--provider-dir`. Select the same synthetic directory containing `visible.json` for preview, apply and resume. The local reader uses the snapshot's visibility time by default. Set `--as-of` and `--deny-until` to RFC 3339 instants to vary the synthetic clock and access. Repeat those flags on apply and resume.
 - Check `inventory_coverage` in the plan and report before interpreting an absence. Inventory counts refer to distinct refund IDs in the supplied file comparison. An incomplete or out-of-window inventory cannot establish a lost webhook. Provider `coverage` is separate. Before the snapshot becomes visible, readable intervals remain unknown.
-- Exit 0 means provider traversal and coverage are complete with no unresolved conflicts. Exit 3 preserves a partial result or conflict for review. Exit 2 indicates invalid input or an operation that could not proceed. Diagnostics go to stderr. Use the run ID to check committed progress after a lost response.
+- Exit 0 means provider traversal and coverage are complete with no unresolved conflicts. Exit 2 needs a fix. Exit 3 preserves a partial result or conflict for review. Exit 4 needs a new preview. Exit 5 is temporary or uncertain, so repeat the same command. Diagnostics go to stderr. See [exit codes](docs/reference.md#exit-codes).
 - If a reviewed page changes, stop and preview again. Earlier pages remain committed. Use fresh paths for plans and exports. A complete export directory has a manifest with SHA-256 digests for the report and observations. Check its `partial` flag before using it.
-- These formats are provisional. Requests and plans are limited to 4 MiB each. A plan can cover up to 1,000 pages. Inventory files can be up to 64 MiB. Use a narrower window if a page or plan limit is exceeded.
+- Requests and plans are limited to 4 MiB each. A plan can cover up to 1,000 pages. Inventory files can be up to 64 MiB. Use a narrower window if a page or plan limit is exceeded.
 - A plan also lists every inventory refund that the provider did not return. If the error counts these refunds, limit the inventory file to the request window. A narrower window alone makes that list longer.
 
 ## Recover from a failed page
+
+The [recovery guide](docs/upgrade.md#when-a-scan-stops) lists each result and what to do about it.
 
 The Stripe reader allows three attempts per request, five seconds per attempt and 12 seconds overall. It honors `Retry-After` within that budget and limits responses to 1 MiB. The synthetic CLI reads the local snapshot directly.
 
@@ -78,10 +80,10 @@ Alnico compares occurrence times in UTC and retains the original offset in the o
 
 A late refund webhook in the supplied inventory appears under `webhooks` in the report. Its event ID stays with the webhook. The API observation keeps a null event ID.
 
-See [Contributing](CONTRIBUTING.md), [upgrade and restore](docs/upgrade.md), [CI and releases](docs/ci-cd.md) and the [security policy](SECURITY.md).
+See the [v1 reference](docs/reference.md), [upgrade and recovery](docs/upgrade.md), [Contributing](CONTRIBUTING.md), [CI and releases](docs/ci-cd.md) and the [security policy](SECURITY.md).
 
 
-## Stripe test mode
+## Stripe test mode (experimental)
 
 The [connector manifest](testdata/stripe/manifest.json) pins API version `2025-03-31.basil`. The reader uses the [account associated with the key](https://github.com/stripe/stripe-go/blob/master/account/client.go) and [lists refunds](https://docs.stripe.com/api/refunds/list). It supports direct test accounts and charge-backed USD refunds. It rejects live keys, redirects, other accounts and unsupported rows. It does not use a Connect override.
 
@@ -98,12 +100,12 @@ The creation filter includes the start and excludes the end, at whole-second pre
 
 A completed Stripe traversal still returns exit 3 and unknown coverage. The list supplies no completeness guarantee. Keep account-backed results separate from offline test results. Export and resume of a finished run work without a Stripe key. A run with unread pages still verifies the account before reading refunds. Row errors use zero-based indexes and omit raw provider data.
 
-## Supply an automatic payout report
+## Supply an automatic payout report (experimental)
 
 For Stripe exports, use `alnico export --run "$RUN_ID" --out evidence --payout-report payout.csv`. Supply the [itemized report](https://docs.stripe.com/reports/payout-reconciliation) type `payout_reconciliation.itemized.7` with the exact [selected columns](testdata/stripe/payout.csv) and a [metadata file](testdata/stripe/payout.csv.json) named by appending `.json` to the CSV path. The operator supplies the report run ID, account scope, payout type and SHA-256 of the raw CSV. A checksum binds the two files. The operator must verify their origin.
 
 Only a unique source row in the refund category with an explicit automatic payout ID can establish membership. Multiple rows for one source, even across categories, leave membership unknown and set `ambiguous_source`. Check the original report for possible reversals. The balance transaction must be unique and agree with the observation. This profile checks lowercase `usd` and negative gross dollars with two decimal places. It leaves other formats, ambiguous rows and manual payouts unassigned. Omit the report when unavailable. Missing membership is unknown. Mismatched scopes or checksums stop the export. The optional `payouts.json` records the report and row behind each assignment separately from the API observation. Membership does not establish bank settlement.
 
-## Exchange refund observations
+## Exchange refund observations (experimental)
 
 Use `alnico export --beryl --run "$RUN_ID" --out evidence` to include a checksummed `beryl.json` array alongside the original evidence. The [support matrix](docs/support.md) pins the candidate and identifies which handoffs use fixtures. The candidate carries the API observation ID, a null event ID, the scoped refund, explicit source references and non-negative USD cents. Only current, succeeded and unconflicted refunds appear as debits. Older numbered revisions carry `revision_state: stale` in the evidence. For plans before `plan/3`, a repeated numbered revision without proof of its order carries `revision_state: unverified`. Both stay out of the debit export. The synthetic fixture also accepts an omitted status. All revisions remain in `observations.json`, with `conflict: true` on every revision of a disputed refund for this run. Review coverage in the manifest before use. Attaching an observation to a refund never creates another deduction.
