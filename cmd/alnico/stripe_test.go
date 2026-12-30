@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,13 +18,26 @@ import (
 )
 
 // This transport never delegates to a network client.
-type stripeFixture struct{ status string }
+type stripeFixture struct {
+	status  string
+	pages   map[string]string
+	cursors []string
+}
 
 func (s *stripeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	body := `{"object":"account","id":"acct_demo"}`
 	if r.URL.Path != "/v1/account" {
 		if r.URL.Path != "/v1/refunds" || r.Method != "GET" {
 			return nil, errUsage
+		}
+		if s.pages != nil {
+			cursor := r.URL.Query().Get("starting_after")
+			s.cursors = append(s.cursors, cursor)
+			page, ok := s.pages[cursor]
+			if !ok {
+				return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(page))}, nil
 		}
 		rows := ""
 		if r.URL.Query().Get("created[gte]") == "1772323200" {
@@ -33,7 +48,8 @@ func (s *stripeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func TestStripeCreationWindow(t *testing.T) {
+func setupStripe(t *testing.T) (contract.Request, *stripeFixture) {
+	t.Helper()
 	dsn := os.Getenv("ALNICO_TEST_DATABASE_URL")
 	if dsn == "" {
 		if os.Getenv("ALNICO_REQUIRE_DB") == "1" {
@@ -57,8 +73,13 @@ func TestStripeCreationWindow(t *testing.T) {
 	transport := &stripeFixture{status: "pending"}
 	original := http.DefaultTransport
 	http.DefaultTransport = transport
-	defer func() { http.DefaultTransport = original }()
-	partial := func(args ...string) []byte {
+	t.Cleanup(func() { http.DefaultTransport = original })
+	return q, transport
+}
+
+func stripePartial(t *testing.T) func(...string) []byte {
+	t.Helper()
+	return func(args ...string) []byte {
 		t.Helper()
 		var out, diag bytes.Buffer
 		if code := run(args, &out, &diag); code != 3 || strings.Contains(out.String()+diag.String(), "rk_test_") {
@@ -66,6 +87,11 @@ func TestStripeCreationWindow(t *testing.T) {
 		}
 		return out.Bytes()
 	}
+}
+
+func TestStripeCreationWindow(t *testing.T) {
+	q, transport := setupStripe(t)
+	partial := stripePartial(t)
 	scan := func(req contract.Request) []syncer.Observation {
 		t.Helper()
 		dir := t.TempDir()
@@ -114,5 +140,83 @@ func TestStripeCreationWindow(t *testing.T) {
 	wider := scan(q)
 	if len(wider) != 2 || wider[0].Status == wider[1].Status || wider[0].Action == wider[1].Action {
 		t.Fatal(wider)
+	}
+}
+
+func TestStripeResumeAndPayoutExport(t *testing.T) {
+	q, transport := setupStripe(t)
+	partial := stripePartial(t)
+	fixture := func(name string) string {
+		t.Helper()
+		b, err := fs.ReadFile(os.DirFS("../../testdata/stripe"), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, name := range []string{"request.json", "payout.csv", "payout.csv.json"} {
+		contents := strings.ReplaceAll(fixture(name), "tenant_demo", q.Scope.Tenant)
+		if err := root.WriteFile(name, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	transport.pages = map[string]string{"": fixture("first.json"), "re_z": fixture("last.json")}
+	preview := partial("sync", "--stripe-test", "--preview", "--request", dir+"/request.json", "--plan-out", dir+"/plan")
+	var plan syncer.Plan
+	if json.Unmarshal(preview, &plan) != nil || len(plan.Pages) != 2 || plan.Checkpoint != 0 {
+		t.Fatal(string(preview))
+	}
+
+	// Lose access on the second page, between two refunds created in the same second.
+	delete(transport.pages, "re_z")
+	var out, diag bytes.Buffer
+	code := run([]string{"sync", "--stripe-test", "--apply", dir + "/plan", "--expect-digest", plan.Digest}, &out, &diag)
+	var stopped syncer.Report
+	if code != 2 || json.Unmarshal(out.Bytes(), &stopped) != nil || stopped.Pages != 1 || stopped.Imports != 2 || stopped.Checkpoint != 1 || stopped.Complete {
+		t.Fatal(code, out.String(), diag.String())
+	}
+
+	transport.cursors = nil
+	transport.pages["re_z"] = fixture("last.json")
+	resumed := partial("sync", "--stripe-test", "--resume", plan.ID, "--plan", dir+"/plan")
+	var report syncer.Report
+	if !slices.Equal(transport.cursors, []string{"re_z"}) || json.Unmarshal(resumed, &report) != nil || !report.Complete || report.Pages != 2 || report.Checkpoint != 2 || report.Imports != 4 || report.Repeats != 0 {
+		t.Fatal(transport.cursors, string(resumed))
+	}
+
+	t.Setenv("ALNICO_STRIPE_TEST_KEY", "")
+	exported := partial("export", "--run", plan.ID, "--out", dir+"/out", "--payout-report", dir+"/payout.csv", "--beryl")
+	if !bytes.Equal(resumed, exported) {
+		t.Fatal("export changed the recovery report")
+	}
+	b, err := root.ReadFile("out/beryl.json")
+	var observations []json.RawMessage
+	if err != nil || json.Unmarshal(b, &observations) != nil || len(observations) != report.Imports {
+		t.Fatal(err, string(b))
+	}
+	b, err = root.ReadFile("out/payouts.json")
+	var evidence syncer.PayoutEvidence
+	if err != nil || json.Unmarshal(b, &evidence) != nil || len(evidence.Links) != 4 {
+		t.Fatal(err, string(b))
+	}
+	assigned := 0
+	for _, link := range evidence.Links {
+		if link.RefundID == "re_a" {
+			if link.Status != "assigned" || link.PayoutID != "po_demo" || link.Transaction != "txn_a" {
+				t.Fatal(link)
+			}
+			assigned++
+		} else if link.Status != "unknown" || link.PayoutID != "" {
+			t.Fatal(link)
+		}
+	}
+	if assigned != 1 {
+		t.Fatal(evidence.Links)
 	}
 }
