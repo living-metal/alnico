@@ -55,7 +55,7 @@ def generate(folder, count=PAGES * SIZE):
 
 
 def check_public(data):
-    for marker in (b"local_matrix", b"rk_test_rehearsal", b"page-100", b"postgres://"):
+    for marker in (b"local_matrix", b"rk_test_rehearsal", b"page-", b"postgres://"):
         require(marker not in data, "credential or cursor leaked in operator output")
 
 
@@ -126,11 +126,13 @@ def interrupt(folder, env, point, page):
 def check_progress(db, name, pages):
     # Use the disposable cluster owner so unexpected rows outside the scope
     # cannot disappear behind row-level security.
-    actual = db.sql(name, """
+    actual = db.sql(name, f"""
         SELECT (SELECT count(*) FROM alnico.runs),
                (SELECT count(*) FROM alnico.pages),
                (SELECT count(*) FROM alnico.checkpoints),
-               (SELECT coalesce(sum(revision),0) FROM alnico.checkpoints),
+               (SELECT coalesce(sum(revision),0) FROM alnico.checkpoints
+                 WHERE query_key='synthetic-refunds/1/{sha(encode(QUERY))}'
+                 AND scope='{encode(QUERY["scope"]).decode()}'::jsonb),
                (SELECT count(*) FROM alnico.observations);
     """)
     require(actual == f"1|{pages}|{int(pages > 0)}|{pages}|{pages*SIZE}", f"expected {pages} durable pages, got {actual}")
@@ -164,7 +166,15 @@ def export(folder, env, plan, out):
     report = run("./alnico", "export", "--run", plan["plan_id"], "--out", out,
                  cwd=folder, env=env, code=3)
     require(report == (out / "report.json").read_bytes(), "export changed report")
-    return report, (out / "observations.json").read_bytes(), (out / "manifest.json").read_bytes()
+    observations = (out / "observations.json").read_bytes()
+    manifest = (out / "manifest.json").read_bytes()
+    check_public(observations)
+    check_public(manifest)
+    require(json.loads(manifest) == dict(schema_version="evidence/1", connector="synthetic-refunds/1",
+            query=QUERY, run_id=plan["plan_id"], partial=True, coverage=json.loads(report)["coverage"],
+            sha256={"report.json": sha(report), "observations.json": sha(observations)}),
+            "incorrect export manifest")
+    return report, observations, manifest
 
 
 def scan(db, folder, plan, expected, fault, result):
@@ -212,7 +222,7 @@ def validate_matrix(report, commit, full):
 
 def main(full):
     commit = run("git", "rev-parse", "HEAD").decode().strip()
-    target = ROOT / "dist" / "evidence" / "restart.json"
+    target = ROOT / "dist/evidence" / ("restart.json" if full else "subset.json")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.unlink(missing_ok=True)
     report = dict(commit=commit, seed=SEED, pages=PAGES, records=PAGES * SIZE, results=[])
@@ -225,6 +235,7 @@ def main(full):
         plan = preview(folder, db.env("fresh"))
         require(len(plan["pages"]) == PAGES and all(len(p["actions"]) == SIZE for p in plan["pages"]),
                 "unexpected page boundaries")
+
         def exercise(fault):
             point, page = fault
             start = time.monotonic()

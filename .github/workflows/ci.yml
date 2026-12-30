@@ -18,7 +18,10 @@ jobs:
   verify:
     name: Verify Alnico
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
+    outputs:
+      kind: ${{ steps.policy.outputs.kind }}
+      manifest: ${{ steps.package.outputs.manifest }}
     services:
       postgres:
         image: postgres:16
@@ -44,6 +47,9 @@ jobs:
         with:
           version: '2026.12.21'
           install_args: --locked
+      - name: Select evidence and publication policy
+        id: policy
+        run: python3 -B scripts/release.py policy >> "$GITHUB_OUTPUT"
       - name: Bootstrap isolated synthetic database
         env:
           PGPASSWORD: local_ci
@@ -51,14 +57,30 @@ jobs:
       - run: mise exec -- make ci
       - name: Reproduce Payout 17 on a fresh database
         run: mise exec -- make demo
+      - name: Exercise six interruption points
+        if: steps.policy.outputs.mode == 'subset'
+        run: mise exec -- make restart-subset
+      - name: Verify all 200 interruptions and compatibility on this commit
+        if: steps.policy.outputs.mode == 'full'
+        run: mise exec -- make candidate
+      - name: Retain full evidence including partial results on failure
+        if: always() && steps.policy.outputs.mode == 'full'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recovery-${{ github.sha }}
+          path: dist/evidence/
+          if-no-files-found: error
+          retention-days: 30
       - name: Rehearse packaging
-        if: github.event_name != 'push' || github.ref_type != 'tag'
+        if: steps.policy.outputs.kind == 'snapshot'
         run: mise exec -- make snapshot
-      - name: Package a release from main
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+      - name: Package a verified tag from main
+        id: package
+        if: steps.policy.outputs.kind == 'rc' || steps.policy.outputs.kind == 'stable'
         run: |
           git merge-base --is-ancestor HEAD origin/main
           mise exec -- ./scripts/package.sh "$GITHUB_REF_NAME"
+          echo "manifest=$(sha256sum "dist/$GITHUB_REF_NAME/checksums.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Install the Linux archive and recover Payout 17
         run: ./scripts/demo.sh dist/*/alnico_*_linux_amd64.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -72,7 +94,7 @@ jobs:
   release:
     name: Draft GitHub release
     needs: verify
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && (needs.verify.outputs.kind == 'rc' || needs.verify.outputs.kind == 'stable')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -84,9 +106,15 @@ jobs:
       - name: Verify checksums and attach archives to a draft
         env:
           GH_TOKEN: ${{ github.token }}
+          MANIFEST: ${{ needs.verify.outputs.manifest }}
+          PRERELEASE: ${{ needs.verify.outputs.kind == 'rc' }}
         run: |
           cd "$GITHUB_REF_NAME"
+          test "$(sha256sum checksums.txt | cut -d' ' -f1)" = "$MANIFEST"
           shasum -a 256 -c checksums.txt
+          for file in restart.json compatibility.json; do
+            jq -e --arg sha "$GITHUB_SHA" '.commit == $sha' "$file" >/dev/null
+          done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME" \
-            checksums.txt alnico_*.tar.gz
+            --draft --prerelease="$PRERELEASE" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" \
+            checksums.txt restart.json compatibility.json alnico_*.tar.gz
