@@ -206,13 +206,21 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	transport.pages = map[string]string{"": fixture("first.json"), "pyr_z": strings.Replace(fixture("last.json"), "re_a", "re_new", 1)}
-	var rejected bytes.Buffer
-	if code := run([]string{"sync", "--stripe-test", "--preview", "--request", dir + "/request.json", "--plan-out", dir + "/plan"}, io.Discard, &rejected); code != 2 || !strings.Contains(rejected.String(), "repeated refund ID") {
-		t.Fatal("accepted non-cursor duplicate from first page", rejected.String())
+	first, last := fixture("first.json"), fixture("last.json")
+	previewArgs := []string{"sync", "--stripe-test", "--preview", "--request", dir + "/request.json", "--plan-out", dir + "/plan"}
+	for _, tc := range []struct{ first, last, location string }{
+		{strings.Replace(first, "pyr_z", "re_new", 1), last, "page 1 records[1]"},
+		{first, strings.Replace(last, "re_a", "pyr_z", 1), "page 2 records[0]"},
+		{first, strings.Replace(last, "re_a", "re_new", 1), "page 2 records[0]"},
+	} {
+		transport.pages = map[string]string{"": tc.first, "pyr_z": tc.last}
+		var rejected bytes.Buffer
+		if code := run(previewArgs, io.Discard, &rejected); code != 2 || !strings.Contains(rejected.String(), tc.location+": repeated refund ID") {
+			t.Fatal(tc.location, code, rejected.String())
+		}
 	}
-	transport.pages["pyr_z"] = fixture("last.json")
-	preview := partial("sync", "--stripe-test", "--preview", "--request", dir+"/request.json", "--plan-out", dir+"/plan")
+	transport.pages = map[string]string{"": first, "pyr_z": last}
+	preview := partial(previewArgs...)
 	var plan syncer.Plan
 	if json.Unmarshal(preview, &plan) != nil || len(plan.Pages) != 2 || plan.Checkpoint != 0 {
 		t.Fatal(string(preview))
@@ -227,9 +235,19 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 		t.Fatal(code, out.String(), diag.String())
 	}
 
+	// A duplicate introduced after preview must fail the approved page check.
+	resumeArgs := []string{"sync", "--stripe-test", "--resume", plan.ID, "--plan", dir + "/plan"}
+	transport.pages["pyr_z"] = strings.Replace(last, "re_a", "pyr_z", 1)
+	out.Reset()
+	diag.Reset()
+	var stale syncer.Report
+	if code := run(resumeArgs, &out, &diag); code != 2 || !strings.Contains(diag.String(), "stale plan") || json.Unmarshal(out.Bytes(), &stale) != nil || stale.Checkpoint != stopped.Checkpoint || stale.Pages != stopped.Pages {
+		t.Fatal(code, out.String(), diag.String())
+	}
+
 	transport.cursors = nil
-	transport.pages["pyr_z"] = fixture("last.json")
-	resumed := partial("sync", "--stripe-test", "--resume", plan.ID, "--plan", dir+"/plan")
+	transport.pages["pyr_z"] = last
+	resumed := partial(resumeArgs...)
 	var report syncer.Report
 	if !slices.Equal(transport.cursors, []string{"pyr_z"}) || json.Unmarshal(resumed, &report) != nil || !report.Complete || report.Pages != 2 || report.Checkpoint != 2 || report.Imports != 4 || report.Repeats != 0 {
 		t.Fatal(transport.cursors, string(resumed))
@@ -237,7 +255,7 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 
 	calls := transport.calls
 	t.Setenv("ALNICO_STRIPE_TEST_KEY", "")
-	offline := partial("sync", "--stripe-test", "--resume", plan.ID, "--plan", dir+"/plan")
+	offline := partial(resumeArgs...)
 	if !bytes.Equal(resumed, offline) || transport.calls != calls {
 		t.Fatal("finished resume contacted Stripe or changed report")
 	}

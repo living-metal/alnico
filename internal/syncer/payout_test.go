@@ -122,11 +122,29 @@ func TestScopedPayoutReport(t *testing.T) {
 			}
 		})
 	}
-	foreign := base
-	foreign.Observations = []Observation{obs}
-	foreign.Observations[0].Scope.Tenant = "another"
-	if err := foreign.AttachPayouts(meta, raw); err == nil || foreign.Payouts != nil {
-		t.Fatal("accepted cross-tenant observation")
+	// Matching scopes alone cannot authorize another provider or live data.
+	for _, profile := range [][2]string{{"synthetic", "test"}, {"stripe", "live"}} {
+		other := src
+		other.Scope.Provider, other.Scope.Environment = profile[0], profile[1]
+		e := base
+		e.Report.Query.Scope = other.Scope
+		e.Observations = []Observation{obs}
+		e.Observations[0].Scope = other.Scope
+		if err := e.AttachPayouts(metadata(other, raw), raw); err == nil || e.Payouts != nil {
+			t.Fatal("accepted unsupported payout scope", profile)
+		}
+	}
+	for _, invalid := range []func(*Observation){
+		func(o *Observation) { o.Scope.Tenant = "another" },
+		func(o *Observation) { o.Currency = "EUR" },
+		func(o *Observation) { o.Amount = nil },
+	} {
+		e := base
+		e.Observations = []Observation{obs}
+		invalid(&e.Observations[0])
+		if err := e.AttachPayouts(meta, raw); err == nil || e.Payouts != nil {
+			t.Fatal("accepted invalid observation", e.Observations[0])
+		}
 	}
 	for _, bad := range [][2]string{
 		{"tenant_demo", "other"}, {"test", "other"}, {"stripe", "other"}, {"acct_demo", "other"},

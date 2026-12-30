@@ -65,8 +65,8 @@ func (e *Evidence) AttachPayouts(meta, data []byte) error {
 	transactions := map[string]int{}
 	// A report can cover many unrelated sales. Index only this run's IDs.
 	for _, o := range e.Observations {
-		if o.Scope != src.Scope {
-			return errors.New("observation scope mismatch")
+		if err := o.Validate(src.Scope); err != nil {
+			return fmt.Errorf("invalid payout observation: %w", err)
 		}
 		byRefund[o.Record.ID] = item{}
 		transactions[o.BalanceTransaction] = 0
@@ -96,7 +96,7 @@ func (e *Evidence) AttachPayouts(meta, data []byte) error {
 		// the transaction and exact USD amount only as consistency conditions.
 		if src.PayoutType == "automatic" && m.count == 1 && m.category == "refund" && payoutID.MatchString(m.payout) &&
 			m.txn != "" && m.txn == o.BalanceTransaction && transactions[m.txn] == 1 &&
-			m.currency == "usd" && o.Currency == "USD" && o.Amount != nil && m.gross == fmt.Sprintf("-%d.%02d", *o.Amount/100, *o.Amount%100) {
+			m.currency == "usd" && m.gross == fmt.Sprintf("-%d.%02d", *o.Amount/100, *o.Amount%100) {
 			link.Status, link.PayoutID, link.Transaction, link.Row = "assigned", m.payout, m.txn, m.row
 		}
 		evidence.Links = append(evidence.Links, link)

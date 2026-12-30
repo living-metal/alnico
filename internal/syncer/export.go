@@ -36,19 +36,20 @@ func (p Plan) committedRevisions(count int) (ids, revisions []string, state map[
 	state = map[[2]string]string{}
 	for _, page := range p.Pages[:count] {
 		for _, d := range page.Actions {
+			// Export omits revision labels for the entire conflict set.
+			label := ""
+			switch {
+			case d.Relation == "stale":
+				label = "stale"
+			case p.Version != planVersion && d.Write == "repeat":
+				label = "unverified"
+			}
 			for _, rev := range append([]string{d.Revision}, d.Conflicting...) {
 				key := [2]string{d.ID, rev}
 				if _, ok := state[key]; ok {
 					continue
 				}
-				switch {
-				case rev == d.Revision && d.Relation == "stale":
-					state[key] = "stale"
-				case rev == d.Revision && p.Version != planVersion && d.Write == "repeat":
-					state[key] = "unverified"
-				default:
-					state[key] = ""
-				}
+				state[key] = label
 				ids, revisions = append(ids, d.ID), append(revisions, rev)
 			}
 		}

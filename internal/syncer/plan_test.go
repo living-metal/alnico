@@ -142,6 +142,12 @@ func TestObsoleteConnector(t *testing.T) {
 	if _, err = e.Export(ctx, p.ID); err == nil {
 		t.Fatal("exported an obsolete run under the current connector")
 	}
+	if err = e.expire(ctx, p.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.PreviewRescan(ctx, q, p.ID); err == nil {
+		t.Fatal("rescanned an expired run with a different connector")
+	}
 }
 
 func TestVisibilityAndInventoryCoverage(t *testing.T) {

@@ -102,7 +102,7 @@ type stripeList struct {
 
 // Return fixed reasons only. Neither Stripe values nor raw decoding
 // errors belong in operator diagnostics.
-func decodeRefund(raw json.RawMessage, q contract.Request, latest int64, seen map[string]bool) (Refund, error) {
+func decodeRefund(raw json.RawMessage, q contract.Request, latest int64) (Refund, error) {
 	var item struct {
 		stripeMode
 		Object, ID, Charge, Currency, Status string
@@ -116,8 +116,6 @@ func decodeRefund(raw json.RawMessage, q contract.Request, latest int64, seen ma
 		return Refund{}, errors.New("unexpected account or mode")
 	case !refundID.MatchString(item.ID):
 		return Refund{}, errors.New("invalid refund ID")
-	case seen[item.ID]:
-		return Refund{}, errors.New("repeated refund ID")
 	case !chargeID.MatchString(item.Charge):
 		return Refund{}, errors.New("missing or unsupported charge")
 	case item.Currency != "usd":
@@ -148,7 +146,6 @@ func (s *Stripe) Read(ctx context.Context, q contract.Request, cursor string) (P
 	}
 	params := url.Values{"limit": {"100"}, "created[gte]": {strconv.FormatInt(q.Start.Unix(), 10)}, "created[lt]": {strconv.FormatInt(q.End.Unix(), 10)}}
 	latest := q.End.Unix() - 1
-	seen := map[string]bool{}
 	if cursor != "" {
 		id, sec, ok := strings.Cut(cursor, ":")
 		n, err := strconv.ParseInt(sec, 10, 64)
@@ -157,7 +154,6 @@ func (s *Stripe) Read(ctx context.Context, q contract.Request, cursor string) (P
 		}
 		latest = n
 		params.Set("starting_after", id)
-		seen[id] = true
 	}
 	u, _ := url.Parse(stripeOrigin + "/v1/refunds")
 	u.RawQuery = params.Encode()
@@ -175,11 +171,10 @@ func (s *Stripe) Read(ctx context.Context, q contract.Request, cursor string) (P
 	// A list of current objects supplies no completeness watermark.
 	p := Page{Received: contract.Instant{Time: time.Now().UTC()}, From: q.Start, AsOf: s.asOf, VisibilityPending: true, Records: []Refund{}}
 	for i, raw := range list.Data {
-		r, err := decodeRefund(raw, q, latest, seen)
+		r, err := decodeRefund(raw, q, latest)
 		if err != nil {
 			return Page{}, fmt.Errorf("records[%d]: %w", i, err)
 		}
-		seen[r.ID] = true
 		latest = r.Occurred.Unix()
 		p.Records = append(p.Records, r)
 	}

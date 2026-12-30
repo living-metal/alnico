@@ -17,8 +17,12 @@ func TestHTTPBudget(t *testing.T) {
 		hint   string
 		calls  int32
 	}{
+		{"request timeout", 408, "0", 3},
 		{"rate limit", 429, "0", 3},
+		{"internal error", 500, "0", 3},
+		{"bad gateway", 502, "0", 3},
 		{"unavailable", 503, "0", 3},
+		{"gateway timeout", 504, "0", 3},
 		{"over budget", 429, "60", 1},
 		{"invalid retry delay", 429, "later", 1},
 		{"future date", 503, time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), 1},
@@ -49,6 +53,9 @@ func TestHTTPBudget(t *testing.T) {
 			client := server.Client()
 			client.Timeout = 200 * time.Millisecond
 			_, err = getPage(req, client, 3*time.Second)
+			if tc.hint != "" && !errors.Is(err, errUnavailable) {
+				t.Fatal("lost provider error while handling Retry-After", err)
+			}
 			if err == nil || strings.Contains(err.Error(), "private-cursor") || calls.Load() != tc.calls || errors.Is(err, ErrCursor) {
 				t.Fatal(calls.Load(), err)
 			}

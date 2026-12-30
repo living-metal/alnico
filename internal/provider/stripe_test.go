@@ -218,7 +218,7 @@ func TestStripeInvalidPage(t *testing.T) {
 	first := stripeFile(t, "first")
 	for _, bad := range [][2]string{
 		{"1772582399", "1772582400"}, {"1772582399", "1772323199"}, {"1772582399", "1772323200"},
-		{`"has_more"`, `"wrong"`}, {`"list"`, `"charge"`}, {"pyr_z", "re_new"}, {"usd", "eur"}, {"225", "-1"},
+		{`"has_more"`, `"wrong"`}, {`"list"`, `"charge"`}, {"usd", "eur"}, {"225", "-1"},
 		{`"re_new"`, `"re_new","livemode":true`}, {`"re_new"`, `"re_new","account":"acct_other"`},
 		{`"list"`, `"list","account":"acct_other"`}, {`"list"`, `"list","livemode":true`},
 		{"/v1/refunds", "/v1/charges"}, {"re_new", "ch_new"}, {`"refund"`, `"charge"`},
@@ -241,7 +241,6 @@ func TestStripeReadBoundaries(t *testing.T) {
 	const cursor = "pyr_z:1772409600"
 	for _, tc := range []struct{ name, body, want string }{
 		{"newer than cursor", strings.Replace(last, "1772409600", "1772409601", 1), "records[0]: creation time"},
-		{"repeated cursor", strings.Replace(last, "re_a", "pyr_z", 1), "records[0]: repeated refund ID"},
 		{"missing creation time", strings.Replace(last, "1772409600", "null", 1), "records[0]: creation time"},
 		{"null amount", strings.Replace(last, "175", "null", 1), "records[0].amount_minor"},
 		{"oversize", strings.Repeat(" ", 1<<20) + last, "narrow the window"},
