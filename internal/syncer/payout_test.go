@@ -48,6 +48,8 @@ func TestScopedPayoutReport(t *testing.T) {
 		t.Fatal(m, err)
 	}
 	for _, tc := range []struct{ name, from, to string }{
+		{"other category", ",refund,", ",adjustment,"},
+		{"missing transaction", "txn_a", ""},
 		{"same amount", "txn_a,re_a", "txn_b,re_b"}, {"transaction only", "re_a", ""}, {"other refund", "re_a", "re_b"},
 		{"reversal after", "po_demo,txn_sale", "po_other,txn_return,re_a,refund_failure,usd,1.75\npo_demo,txn_sale"},
 		{"reversal before", "po_demo,txn_a", "po_other,txn_return,re_a,adjustment,usd,1.75\npo_demo,txn_a"},
@@ -56,7 +58,12 @@ func TestScopedPayoutReport(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := src
+			want := obs
+			if tc.name == "missing transaction" {
+				want.BalanceTransaction = ""
+			}
 			e := base
+			e.Observations = []Observation{want}
 			data := []byte(strings.Replace(string(raw), tc.from, tc.to, 1))
 			if tc.name == "manual" {
 				src.PayoutType = "manual"
@@ -69,7 +76,7 @@ func TestScopedPayoutReport(t *testing.T) {
 			if e.Payouts.Links[0].Ambiguous != (tc.name == "ambiguous" || strings.HasPrefix(tc.name, "reversal")) {
 				t.Fatal(e.Payouts.Links)
 			}
-			if e.Payouts.Links[0].Status != "unknown" || e.Payouts.Links[0].PayoutID != "" || !reflect.DeepEqual(e.Observations, []Observation{obs}) {
+			if e.Payouts.Links[0].Status != "unknown" || e.Payouts.Links[0].PayoutID != "" || !reflect.DeepEqual(e.Observations, []Observation{want}) {
 				t.Fatal(e)
 			}
 		})

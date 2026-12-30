@@ -160,9 +160,13 @@ func TestStripeInvalidPage(t *testing.T) {
 			t.Errorf("accepted %v", bad)
 		}
 	}
-	q.Start.Time = q.Start.Add(1)
-	if q.Validate() == nil {
-		t.Fatal("accepted fractional window")
+	for _, bound := range []*contract.Instant{&q.Start, &q.End} {
+		original := *bound
+		bound.Time = bound.Add(1)
+		if q.Validate() == nil {
+			t.Fatal("accepted fractional window", q.Window)
+		}
+		*bound = original
 	}
 }
 
