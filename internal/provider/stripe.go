@@ -162,6 +162,9 @@ func (s *Stripe) Read(ctx context.Context, q contract.Request, cursor string) (P
 	u, _ := url.Parse(stripeOrigin + "/v1/refunds")
 	u.RawQuery = params.Encode()
 	b, err := stripeGet(ctx, s.transport, s.key, u)
+	if errors.Is(err, errResponseTooLarge) {
+		return Page{}, fmt.Errorf("%w: narrow the window and preview again", err)
+	}
 	if err != nil {
 		return Page{}, err
 	}

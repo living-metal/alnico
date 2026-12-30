@@ -10,6 +10,7 @@ import (
 	"time"
 )
 
+var errResponseTooLarge = errors.New("provider response exceeds 1 MiB")
 var errPage = errors.New("invalid provider page: check source and preview again")
 
 func getPage(req *http.Request, client *http.Client, budget time.Duration) ([]byte, error) {
@@ -66,7 +67,7 @@ func fetch(req *http.Request, client *http.Client) ([]byte, time.Duration, error
 		return nil, backoff, errUnavailable
 	}
 	if len(b) > limit {
-		return nil, -1, errPage
+		return nil, -1, errResponseTooLarge
 	}
 	return b, 0, nil
 }

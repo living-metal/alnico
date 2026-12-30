@@ -271,3 +271,33 @@ func TestLegacyRepeats(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyNewerImport(t *testing.T) {
+	for _, version := range []string{"plan/1", "plan/2"} {
+		e, q, src := setup(t)
+		ctx := t.Context()
+		src.Records[0].ProviderRevision, src.Records[0].Status = 1, "pending"
+		scan(ctx, t, e, q)
+		src.Records[0].ProviderRevision, src.Records[0].Status = 2, "succeeded"
+		p, err := e.Preview(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := p.Pages[0].Actions[0]; d.Write != "import" || d.Relation != "newer" {
+			t.Fatal(d)
+		}
+		// Both legacy formats bound the newer relation on imports.
+		p.Version = version
+		p.Digest = p.digest()
+		if _, err = e.Apply(ctx, p, p.Digest, ""); err != nil {
+			t.Fatal(version, err)
+		}
+		out, err := e.Export(ctx, p.ID)
+		if err != nil || out.Report.Imports != 1 || len(out.Observations) != 1 || out.Observations[0].RevisionState != "" {
+			t.Fatal(version, out, err)
+		}
+		if rows := out.portableRefunds(); len(rows) != 1 || rows[0].Direction != "debit" || rows[0].Extensions["alnico"].Revision != src.Records[0].RevisionKey() {
+			t.Fatal(version, rows)
+		}
+	}
+}

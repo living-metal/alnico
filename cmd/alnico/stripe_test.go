@@ -126,6 +126,12 @@ func TestStripeCreationWindow(t *testing.T) {
 		if err != nil || json.Unmarshal(b, &m) != nil || m.Connector != provider.StripeProfile || !m.Partial {
 			t.Fatal(err, string(b))
 		}
+		if _, present := m.Files["payouts.json"]; present {
+			t.Fatal("payouts listed without a report")
+		}
+		if _, err := root.Stat("out/payouts.json"); !os.IsNotExist(err) {
+			t.Fatal("unexpected payout evidence", err)
+		}
 		b, err = root.ReadFile("out/observations.json")
 		var obs []syncer.Observation
 		if err != nil || json.Unmarshal(b, &obs) != nil {

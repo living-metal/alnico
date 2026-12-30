@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/living-metal/alnico/internal/contract"
 )
@@ -152,6 +155,57 @@ func TestStripePages(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+func TestStripePageSizeAndStatuses(t *testing.T) {
+	q, err := contract.ParseRequest([]byte(stripeFile(t, "request")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses := []string{"pending", "requires_action", "succeeded", "failed", "canceled"}
+	var rows []string
+	for i := range 101 {
+		rows = append(rows, fmt.Sprintf(`{"object":"refund","id":"re_%d","charge":"ch_demo","created":1772409600,"currency":"usd","amount":105,"status":"%s"}`, i, statuses[i%len(statuses)]))
+	}
+	for _, n := range []int{100, 101} {
+		body := `{"object":"list","url":"/v1/refunds","has_more":false,"data":[` + strings.Join(rows[:n], ",") + `]}`
+		s := Stripe{scope: q.Scope, asOf: q.End, transport: stripeTransport(func(*http.Request) (*http.Response, error) { return reply(200, body), nil })}
+		page, err := s.Read(t.Context(), q, "")
+		if n > 100 {
+			if !errors.Is(err, errPage) {
+				t.Fatal("accepted oversized list", err)
+			}
+			continue
+		}
+		if err != nil || len(page.Records) != n {
+			t.Fatal(n, err)
+		}
+		for i, row := range page.Records {
+			if row.Status != statuses[i%len(statuses)] {
+				t.Fatal(i, row.Status)
+			}
+		}
+	}
+}
+
+func TestStripeTimeouts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		calls := 0
+		tr := stripeTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			deadline, ok := r.Context().Deadline()
+			if !ok || time.Until(deadline) != min(5*time.Second, 12*time.Second-time.Since(start)) {
+				t.Fatal("unexpected attempt deadline", deadline)
+			}
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		_, err := newStripe(t.Context(), stripeScope(), testSecret, tr)
+		if err == nil || calls != 3 || time.Since(start) != 12*time.Second {
+			t.Fatal(calls, time.Since(start), err)
+		}
+	})
+}
+
 func TestStripeInvalidPage(t *testing.T) {
 	q, err := contract.ParseRequest([]byte(stripeFile(t, "request")))
 	if err != nil {
@@ -184,6 +238,9 @@ func TestStripeReadBoundaries(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"newer than cursor", strings.Replace(last, "1772409600", "1772409601", 1), "records[0]: creation time"},
 		{"repeated cursor", strings.Replace(last, "re_a", "pyr_z", 1), "records[0]: repeated refund ID"},
+		{"missing creation time", strings.Replace(last, "1772409600", "null", 1), "records[0]: creation time"},
+		{"null amount", strings.Replace(last, "175", "null", 1), "records[0].amount_minor"},
+		{"oversize", strings.Repeat(" ", 1<<20) + last, "narrow the window"},
 		{"null rows", `{"object":"list","url":"/v1/refunds","has_more":false,"data":null}`, "invalid provider page"},
 		{"missing rows", `{"object":"list","url":"/v1/refunds","has_more":true,"data":[]}`, "invalid provider page"},
 		{"currency", strings.Replace(last, "usd", "private", 1), "records[0]: unsupported currency"},

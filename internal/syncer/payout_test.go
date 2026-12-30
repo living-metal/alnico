@@ -27,9 +27,6 @@ func TestScopedPayoutReport(t *testing.T) {
 	amount := int64(175)
 	obs := Observation{ID: "obs_demo", Refund: provider.Refund{Record: contract.Record{Scope: src.Scope, Kind: "refund", ID: "re_a", Amount: &amount, Currency: "USD"}, BalanceTransaction: "txn_a"}}
 	base := Evidence{Report: Report{Query: contract.Request{Scope: src.Scope}}, Observations: []Observation{obs}}
-	if base.Payouts != nil || len(base.Observations) != 1 {
-		t.Fatal("missing report")
-	}
 	valid := base
 	if err = valid.AttachPayouts(meta, raw); err != nil {
 		t.Fatal(err)
@@ -53,6 +50,32 @@ func TestScopedPayoutReport(t *testing.T) {
 		header, _ := json.Marshal(src)
 		return header
 	}
+	t.Run("transaction identity", func(t *testing.T) {
+		// Both transactions are unique and known to this run. Only the
+		// exact pairing distinguishes the two equal amounts.
+		cents := int64(105)
+		a, b := obs, obs
+		a.Amount, b.Amount = &cents, &cents
+		b.ID, b.Record.ID, b.BalanceTransaction = "obs_b", "re_b", "txn_b"
+		header, _, _ := strings.Cut(string(raw), "\n")
+		for _, tc := range []struct{ first, second, gross, want string }{
+			{"txn_a", "txn_b", "-1.05", "assigned"},
+			{"txn_b", "txn_a", "-1.05", "unknown"},
+			{"txn_a", "txn_b", "-1.5", "unknown"},
+		} {
+			data := []byte(fmt.Sprintf("%s\npo_demo,%s,re_a,refund,usd,%s\npo_demo,%s,re_b,refund,usd,%s\n", header, tc.first, tc.gross, tc.second, tc.gross))
+			e := base
+			e.Observations = []Observation{a, b}
+			if err := e.AttachPayouts(metadata(src, data), data); err != nil || e.Payouts == nil || len(e.Payouts.Links) != 2 {
+				t.Fatal(tc, err)
+			}
+			for i, link := range e.Payouts.Links {
+				if link.Status != tc.want || link.RefundID != e.Observations[i].Record.ID || (tc.want == "assigned" && link.Transaction != e.Observations[i].BalanceTransaction) || (tc.want == "unknown" && link.PayoutID != "") {
+					t.Fatal(tc, link)
+				}
+			}
+		}
+	})
 	// Keep the checksums valid so only the CSV parser can reject these.
 	for _, tc := range []struct{ name, from, to string }{
 		{"wrong header", "automatic_payout_id", "payout_id"},
@@ -109,10 +132,11 @@ func TestScopedPayoutReport(t *testing.T) {
 		{"tenant_demo", "other"}, {"test", "other"}, {"stripe", "other"}, {"acct_demo", "other"},
 		{"itemized.7", "itemized.6"}, {src.SHA256, strings.Repeat("0", 64)}, {"frr_demo", ""}, {"automatic", ""},
 	} {
-		e := base
 		invalid := strings.Replace(string(meta), bad[0], bad[1], 1)
-		if err := e.AttachPayouts([]byte(invalid), raw); err == nil || e.Payouts != nil {
-			t.Fatal(bad)
+		for _, e := range []Evidence{base, {Report: base.Report}} {
+			if err := e.AttachPayouts([]byte(invalid), raw); err == nil || e.Payouts != nil {
+				t.Fatal(bad, len(e.Observations))
+			}
 		}
 	}
 }
