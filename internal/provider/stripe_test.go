@@ -116,7 +116,7 @@ func TestStripePages(t *testing.T) {
 		want := url.Values{"created[gte]": {"1772323200"}, "created[lt]": {"1772582400"}, "limit": {"100"}}
 		body := first
 		if calls == 1 {
-			want.Set("starting_after", "re_z")
+			want.Set("starting_after", "pyr_z")
 			body = last
 		}
 		calls++
@@ -130,7 +130,7 @@ func TestStripePages(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, err := s.Read(t.Context(), q, "")
-	if err != nil || a.Next == "" || !a.VisibilityPending || len(a.Records) != 2 {
+	if err != nil || a.Next == "" || !a.VisibilityPending || len(a.Records) != 2 || a.Records[1].SaleID != "py_sale" {
 		t.Fatal(a, err)
 	}
 	b, err := s.Read(t.Context(), q, a.Next)
@@ -150,7 +150,7 @@ func TestStripeInvalidPage(t *testing.T) {
 	first := stripeFile(t, "first")
 	for _, bad := range [][2]string{
 		{"1772582399", "1772582400"}, {"1772582399", "1772323199"}, {"1772582399", "1772323200"},
-		{`"has_more"`, `"wrong"`}, {`"list"`, `"charge"`}, {"re_z", "re_new"}, {"usd", "eur"}, {"225", "-1"},
+		{`"has_more"`, `"wrong"`}, {`"list"`, `"charge"`}, {"pyr_z", "re_new"}, {"usd", "eur"}, {"225", "-1"},
 		{`"re_new"`, `"re_new","livemode":true`}, {`"re_new"`, `"re_new","account":"acct_other"`},
 		{"pending", "unexpected"}, {"ch_sale", ""}, {"txn_z", "invalid"},
 	} {
@@ -163,5 +163,35 @@ func TestStripeInvalidPage(t *testing.T) {
 	q.Start.Time = q.Start.Add(1)
 	if q.Validate() == nil {
 		t.Fatal("accepted fractional window")
+	}
+}
+
+func TestStripeReadBoundaries(t *testing.T) {
+	q, err := contract.ParseRequest([]byte(stripeFile(t, "request")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := stripeFile(t, "last")
+	const cursor = "pyr_z:1772409600"
+	for _, tc := range []struct{ name, body, want string }{
+		{"newer than cursor", strings.Replace(last, "1772409600", "1772409601", 1), "records[0]: creation time"},
+		{"repeated cursor", strings.Replace(last, "re_a", "pyr_z", 1), "records[0]: repeated refund ID"},
+		{"missing rows", `{"object":"list","url":"/v1/refunds","has_more":true,"data":[]}`, "invalid provider page"},
+		{"currency", strings.Replace(last, "usd", "private", 1), "records[0]: unsupported currency"},
+		{"charge", strings.Replace(last, "ch_old", "private", 1), "records[1]: missing or unsupported charge"},
+		{"status", strings.Replace(last, `"pending"`, "null", 1), "records[1]: missing or unsupported status"},
+		{"shape", strings.Replace(last, `"ch_old"`, `{"id":"private"}`, 1), "records[1]: invalid refund shape"},
+		{"amount", strings.Replace(last, "175", "-1", 1), "records[0].amount_minor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Stripe{scope: q.Scope, asOf: q.End, transport: stripeTransport(func(*http.Request) (*http.Response, error) { return reply(200, tc.body), nil })}
+			if _, err := s.Read(t.Context(), q, cursor); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+				t.Fatal(err)
+			}
+		})
+	}
+	s := Stripe{scope: q.Scope, asOf: q.Start, transport: stripeTransport(func(*http.Request) (*http.Response, error) { t.Fatal("requested future window"); return nil, nil })}
+	if _, err := s.Read(t.Context(), q, ""); err == nil {
+		t.Fatal("accepted future window")
 	}
 }

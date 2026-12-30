@@ -96,7 +96,7 @@ alnico sync --stripe-test --resume "$RUN_ID" --plan plan.json
 
 The creation filter includes the start and excludes the end, at whole-second precision. The reader follows [starting_after](https://docs.stripe.com/api/pagination) in provider order even when timestamps tie. It maps creation time to `occurred_at` and records the API read separately as `observed_at`. To find a later change to an older refund, move the start back to include its creation. A new read can show the current status. Intermediate transitions may be missing and unordered changes remain conflicts.
 
-A completed Stripe traversal still returns exit 3 and unknown coverage. The list supplies no completeness guarantee. Keep account-backed results separate from offline test results. Export works without a Stripe key.
+A completed Stripe traversal still returns exit 3 and unknown coverage. The list supplies no completeness guarantee. Keep account-backed results separate from offline test results. Export and resume of a finished run work without a Stripe key. A run with unread pages still verifies the account before reading refunds. Row errors use zero-based indexes and omit raw provider data.
 
 ## Supply an automatic payout report
 

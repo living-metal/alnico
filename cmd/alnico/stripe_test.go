@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/provider"
@@ -19,17 +20,21 @@ import (
 
 // This transport never delegates to a network client.
 type stripeFixture struct {
-	status  string
-	pages   map[string]string
-	cursors []string
+	calls    int
+	lastRead time.Time
+	status   string
+	pages    map[string]string
+	cursors  []string
 }
 
 func (s *stripeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.calls++
 	body := `{"object":"account","id":"acct_demo"}`
 	if r.URL.Path != "/v1/account" {
 		if r.URL.Path != "/v1/refunds" || r.Method != "GET" {
 			return nil, errUsage
 		}
+		s.lastRead = time.Now()
 		if s.pages != nil {
 			cursor := r.URL.Query().Get("starting_after")
 			s.cursors = append(s.cursors, cursor)
@@ -110,6 +115,7 @@ func TestStripeCreationWindow(t *testing.T) {
 			t.Fatal(string(preview))
 		}
 		applied := partial("sync", "--stripe-test", "--apply", dir+"/plan", "--expect-digest", plan.Digest)
+		applyRead := transport.lastRead
 		resumed := partial("sync", "--stripe-test", "--resume", plan.ID, "--plan", dir+"/plan")
 		exported := partial("export", "--run", plan.ID, "--out", dir+"/out")
 		if !bytes.Equal(applied, resumed) || !bytes.Equal(applied, exported) {
@@ -124,6 +130,11 @@ func TestStripeCreationWindow(t *testing.T) {
 		var obs []syncer.Observation
 		if err != nil || json.Unmarshal(b, &obs) != nil {
 			t.Fatal(err)
+		}
+		for _, o := range obs {
+			if o.Status == transport.status && o.Observed.Before(applyRead) {
+				t.Fatal("expected observation time from the apply read", o.Observed, applyRead)
+			}
 		}
 		return obs
 	}
@@ -166,7 +177,12 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	transport.pages = map[string]string{"": fixture("first.json"), "re_z": fixture("last.json")}
+	transport.pages = map[string]string{"": fixture("first.json"), "pyr_z": strings.Replace(fixture("last.json"), "re_a", "re_new", 1)}
+	var rejected bytes.Buffer
+	if code := run([]string{"sync", "--stripe-test", "--preview", "--request", dir + "/request.json", "--plan-out", dir + "/plan"}, io.Discard, &rejected); code != 2 || !strings.Contains(rejected.String(), "repeated refund ID") {
+		t.Fatal("accepted non-cursor duplicate from first page", rejected.String())
+	}
+	transport.pages["pyr_z"] = fixture("last.json")
 	preview := partial("sync", "--stripe-test", "--preview", "--request", dir+"/request.json", "--plan-out", dir+"/plan")
 	var plan syncer.Plan
 	if json.Unmarshal(preview, &plan) != nil || len(plan.Pages) != 2 || plan.Checkpoint != 0 {
@@ -174,7 +190,7 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 	}
 
 	// Lose access on the second page, between two refunds created in the same second.
-	delete(transport.pages, "re_z")
+	delete(transport.pages, "pyr_z")
 	var out, diag bytes.Buffer
 	code := run([]string{"sync", "--stripe-test", "--apply", dir + "/plan", "--expect-digest", plan.Digest}, &out, &diag)
 	var stopped syncer.Report
@@ -183,14 +199,19 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 	}
 
 	transport.cursors = nil
-	transport.pages["re_z"] = fixture("last.json")
+	transport.pages["pyr_z"] = fixture("last.json")
 	resumed := partial("sync", "--stripe-test", "--resume", plan.ID, "--plan", dir+"/plan")
 	var report syncer.Report
-	if !slices.Equal(transport.cursors, []string{"re_z"}) || json.Unmarshal(resumed, &report) != nil || !report.Complete || report.Pages != 2 || report.Checkpoint != 2 || report.Imports != 4 || report.Repeats != 0 {
+	if !slices.Equal(transport.cursors, []string{"pyr_z"}) || json.Unmarshal(resumed, &report) != nil || !report.Complete || report.Pages != 2 || report.Checkpoint != 2 || report.Imports != 4 || report.Repeats != 0 {
 		t.Fatal(transport.cursors, string(resumed))
 	}
 
+	calls := transport.calls
 	t.Setenv("ALNICO_STRIPE_TEST_KEY", "")
+	offline := partial("sync", "--stripe-test", "--resume", plan.ID, "--plan", dir+"/plan")
+	if !bytes.Equal(resumed, offline) || transport.calls != calls {
+		t.Fatal("finished resume contacted Stripe or changed report")
+	}
 	exported := partial("export", "--run", plan.ID, "--out", dir+"/out", "--payout-report", dir+"/payout.csv", "--beryl")
 	if !bytes.Equal(resumed, exported) {
 		t.Fatal("export changed the recovery report")
@@ -201,7 +222,7 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 			ID string `json:"record_id"`
 		} `json:"source"`
 	}
-	if err != nil || json.Unmarshal(b, &observations) != nil || len(observations) != 2 || observations[0].Source.ID != "re_a" || observations[1].Source.ID != "re_z" {
+	if err != nil || json.Unmarshal(b, &observations) != nil || len(observations) != 2 || observations[0].Source.ID != "pyr_z" || observations[1].Source.ID != "re_a" {
 		t.Fatal(err, string(b))
 	}
 	b, err = root.ReadFile("out/payouts.json")
@@ -222,5 +243,33 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 	}
 	if assigned != 1 {
 		t.Fatal(evidence.Links)
+	}
+}
+
+func TestStripeProviderSelection(t *testing.T) {
+	t.Setenv("ALNICO_DATABASE_URL", "")
+	for _, tc := range []struct {
+		request string
+		flags   []string
+	}{
+		{"stripe", []string{"--provider-dir", "unused"}},
+		{"payout-17", []string{"--stripe-test"}},
+	} {
+		request := "../../testdata/" + tc.request + "/request.json"
+		raw, err := fs.ReadFile(os.DirFS("../../testdata"), tc.request+"/request.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := contract.ParseRequest(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, _ := json.Marshal(q.Scope)
+		t.Setenv("ALNICO_SCOPE", string(scope))
+		var diag bytes.Buffer
+		args := append([]string{"sync", "--preview", "--request", request, "--plan-out", t.TempDir() + "/plan"}, tc.flags...)
+		if code := run(args, io.Discard, &diag); code != 2 || !strings.Contains(diag.String(), "does not match the selected provider") {
+			t.Fatal(tc.request, code, diag.String())
+		}
 	}
 }

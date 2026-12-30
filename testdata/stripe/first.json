@@ -2,6 +2,6 @@
   "object": "list", "url": "/v1/refunds", "has_more": true,
   "data": [
     {"object":"refund","id":"re_new","created":1772582399,"charge":"ch_sale","amount":225,"currency":"usd","status":"pending","balance_transaction":null},
-    {"object":"refund","id":"re_z","created":1772409600,"charge":"ch_sale","amount":100,"currency":"usd","status":"succeeded","balance_transaction":"txn_z"}
+    {"object":"refund","id":"pyr_z","created":1772409600,"charge":"py_sale","amount":100,"currency":"usd","status":"succeeded","balance_transaction":"txn_z"}
   ]
 }

@@ -267,7 +267,10 @@ func (e Engine) readPages(ctx context.Context, q contract.Request) ([]provider.P
 		if len(pages) > 0 && (page.VisibilityPending != pages[0].VisibilityPending || !page.From.Equal(pages[0].From.Time) || !page.AsOf.Equal(pages[0].AsOf.Time)) {
 			return nil, nil, ErrStale
 		}
-		for _, r := range page.Records {
+		for i, r := range page.Records {
+			if q.Scope.Provider == "stripe" && seen[r.ID] {
+				return nil, nil, fmt.Errorf("page %d records[%d]: repeated refund ID", len(pages)+1, i)
+			}
 			minSize += len(r.ID) + 64
 			if minSize > MaxPlan {
 				return nil, nil, errors.New("plan too large: narrow the window")

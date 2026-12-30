@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -28,10 +29,20 @@ type Stripe struct {
 	asOf      contract.Instant
 }
 
-// NewStripe checks the key owner's identity. Never route requests using an
-// account ID from the plan, or accept a caller-supplied credential origin.
-func NewStripe(ctx context.Context, scope contract.Scope, key string) (*Stripe, error) {
-	return newStripe(ctx, scope, key, nil)
+// StripeReader verifies the key owner on the first page read. A finished
+// run can return its stored report without credentials or network access.
+func StripeReader(scope contract.Scope, key string) Reader {
+	var src *Stripe
+	return func(ctx context.Context, q contract.Request, cursor string) (Page, error) {
+		if src == nil {
+			var err error
+			src, err = newStripe(ctx, scope, key, nil)
+			if err != nil {
+				return Page{}, err
+			}
+		}
+		return src.Read(ctx, q, cursor)
+	}
 }
 
 func newStripe(ctx context.Context, scope contract.Scope, key string, tr http.RoundTripper) (*Stripe, error) {
@@ -67,8 +78,8 @@ func stripeGet(ctx context.Context, tr http.RoundTripper, key string, u *url.URL
 	return getPage(req, &client, 12*time.Second, false)
 }
 
-var refundID = regexp.MustCompile(`^re_[A-Za-z0-9]+$`)
-var chargeID = regexp.MustCompile(`^ch_[A-Za-z0-9]+$`)
+var refundID = regexp.MustCompile(`^(re|pyr)_[A-Za-z0-9]+$`)
+var chargeID = regexp.MustCompile(`^(ch|py)_[A-Za-z0-9]+$`)
 var balanceID = regexp.MustCompile(`^txn_[A-Za-z0-9]+$`)
 
 // Decode the pinned fields only. Stripe can also return metadata and other
@@ -86,12 +97,47 @@ type stripeList struct {
 	stripeMode
 	Object, URL string
 	More        *bool `json:"has_more"`
-	Data        []struct {
+	Data        []json.RawMessage
+}
+
+// Return fixed reasons only. Neither Stripe values nor raw decoding
+// errors belong in operator diagnostics.
+func decodeRefund(raw json.RawMessage, q contract.Request, latest int64, seen map[string]bool) (Refund, error) {
+	var item struct {
 		stripeMode
 		Object, ID, Charge, Currency, Status string
 		Amount, Created                      *int64
 		Balance                              *string `json:"balance_transaction"`
 	}
+	switch {
+	case json.Unmarshal(raw, &item) != nil || item.Object != "refund":
+		return Refund{}, errors.New("invalid refund shape")
+	case !item.matches(q.Scope):
+		return Refund{}, errors.New("unexpected account or mode")
+	case !refundID.MatchString(item.ID):
+		return Refund{}, errors.New("invalid refund ID")
+	case seen[item.ID]:
+		return Refund{}, errors.New("repeated refund ID")
+	case !chargeID.MatchString(item.Charge):
+		return Refund{}, errors.New("missing or unsupported charge")
+	case item.Currency != "usd":
+		return Refund{}, errors.New("unsupported currency")
+	case item.Created == nil || *item.Created > latest || *item.Created < q.Start.Unix():
+		return Refund{}, errors.New("creation time outside window or out of order")
+	}
+	switch item.Status {
+	case "pending", "requires_action", "succeeded", "failed", "canceled":
+	default:
+		return Refund{}, errors.New("missing or unsupported status")
+	}
+	r := Refund{Record: contract.Record{Scope: q.Scope, Kind: q.Resource, ID: item.ID, Amount: item.Amount, Currency: "USD"}, SaleID: item.Charge, Status: item.Status, Occurred: contract.Instant{Time: time.Unix(*item.Created, 0).UTC()}}
+	if item.Balance != nil {
+		if !balanceID.MatchString(*item.Balance) {
+			return Refund{}, errors.New("invalid balance transaction ID")
+		}
+		r.BalanceTransaction = *item.Balance
+	}
+	return r, nil
 }
 
 // Read keeps the last creation second alongside Stripe's cursor so order
@@ -125,31 +171,20 @@ func (s *Stripe) Read(ctx context.Context, q contract.Request, cursor string) (P
 	}
 	// A list of current objects supplies no completeness watermark.
 	p := Page{Received: contract.Instant{Time: time.Now().UTC()}, From: q.Start, AsOf: s.asOf, VisibilityPending: true, Records: []Refund{}}
-	for _, item := range list.Data {
-		if item.Object != "refund" || !item.matches(q.Scope) || !refundID.MatchString(item.ID) || seen[item.ID] || !chargeID.MatchString(item.Charge) || item.Currency != "usd" || item.Created == nil || *item.Created > latest || *item.Created < q.Start.Unix() {
-			return Page{}, errPage
+	for i, raw := range list.Data {
+		r, err := decodeRefund(raw, q, latest, seen)
+		if err != nil {
+			return Page{}, fmt.Errorf("records[%d]: %w", i, err)
 		}
-		switch item.Status {
-		case "pending", "requires_action", "succeeded", "failed", "canceled":
-		default:
-			return Page{}, errPage
-		}
-		seen[item.ID] = true
-		latest = *item.Created
-		r := Refund{Record: contract.Record{Scope: q.Scope, Kind: q.Resource, ID: item.ID, Amount: item.Amount, Currency: "USD"}, SaleID: item.Charge, Status: item.Status, Occurred: contract.Instant{Time: time.Unix(latest, 0).UTC()}}
-		if item.Balance != nil {
-			if !balanceID.MatchString(*item.Balance) {
-				return Page{}, errPage
-			}
-			r.BalanceTransaction = *item.Balance
-		}
+		seen[r.ID] = true
+		latest = r.Occurred.Unix()
 		p.Records = append(p.Records, r)
 	}
 	if *list.More {
 		p.Next = p.Records[len(p.Records)-1].ID + ":" + strconv.FormatInt(latest, 10)
 	}
-	if p.Validate(q) != nil {
-		return Page{}, errPage
+	if err := p.Validate(q); err != nil {
+		return Page{}, err
 	}
 	return p, nil
 }

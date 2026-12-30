@@ -157,11 +157,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var read provider.Reader
 	if *stripe {
-		src, err := provider.NewStripe(ctx, scope, os.Getenv("ALNICO_STRIPE_TEST_KEY"))
-		if err != nil {
-			return err
-		}
-		read = src.Read
+		read = provider.StripeReader(scope, os.Getenv("ALNICO_STRIPE_TEST_KEY"))
 	} else {
 		read, err = syntheticReader(*dir, *asOf, *deny)
 		if err != nil {
