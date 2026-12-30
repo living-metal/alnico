@@ -147,11 +147,13 @@ func TestStripeCreationWindow(t *testing.T) {
 		if err != nil || json.Unmarshal(b, &m) != nil || m.Connector != provider.StripeProfile || !m.Partial {
 			t.Fatal(err, string(b))
 		}
-		if _, present := m.Files["payouts.json"]; present {
-			t.Fatal("payouts listed without a report")
-		}
-		if _, err := root.Stat("out/payouts.json"); !os.IsNotExist(err) {
-			t.Fatal("unexpected payout evidence", err)
+		for _, name := range []string{"payouts.json", "beryl.json"} {
+			if _, present := m.Files[name]; present {
+				t.Fatal("unrequested file in manifest", name)
+			}
+			if _, err := root.Stat("out/" + name); !os.IsNotExist(err) {
+				t.Fatal("unexpected export", name, err)
+			}
 		}
 		b, err = root.ReadFile("out/observations.json")
 		var obs []syncer.Observation
@@ -281,6 +283,19 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 	}
 	if assigned != 1 {
 		t.Fatal(evidence.Links)
+	}
+
+	// A checksum mismatch must stop the entire export before it creates any files.
+	if err := root.WriteFile("payout.csv", []byte(fixture("payout.csv")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	diag.Reset()
+	code = run([]string{"export", "--run", plan.ID, "--out", dir + "/bad", "--payout-report", dir + "/payout.csv"}, io.Discard, &diag)
+	if code != 2 || !strings.Contains(diag.String(), "checksum") {
+		t.Fatal(code, diag.String())
+	}
+	if _, err := root.Stat("bad"); !os.IsNotExist(err) {
+		t.Fatal("created export for rejected report", err)
 	}
 }
 

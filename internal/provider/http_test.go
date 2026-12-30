@@ -20,6 +20,7 @@ func TestHTTPBudget(t *testing.T) {
 		{"rate limit", 429, "0", 3},
 		{"unavailable", 503, "0", 3},
 		{"over budget", 429, "60", 1},
+		{"invalid retry delay", 429, "later", 1},
 		{"future date", 503, time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), 1},
 		{"timeout", 0, "", 3},
 		{"oversize", 200, "", 1},
@@ -52,6 +53,24 @@ func TestHTTPBudget(t *testing.T) {
 				t.Fatal(calls.Load(), err)
 			}
 		})
+	}
+}
+
+func TestTruncatedPage(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Length", "20")
+		_, _ = w.Write([]byte("partial"))
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := getPage(req, server.Client(), 3*time.Second)
+	if !errors.Is(err, errUnavailable) || len(body) != 0 || calls.Load() != 3 {
+		t.Fatal(string(body), calls.Load(), err)
 	}
 }
 

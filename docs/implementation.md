@@ -2,7 +2,7 @@
 
 Proposed for review · 28 December 2026 · [Product brief](../BRIEF.md) · [CI and releases](ci-cd.md)
 
-The first useful result is a restartable import of one refund and a report showing which periods remain unknown. Build that path with local files, a synthetic HTTP server and PostgreSQL before adding a provider account. The CLI now supports the synthetic workflow described in the [operator guide](../README.md). The contracts are provisional. The sequence below records the proposed scope and acceptance tests.
+The first useful result is a restartable import of one refund and a report showing which periods remain unknown. Build that path with local files and PostgreSQL before adding a provider account. Use a local HTTP server to test request failures. The CLI now supports the synthetic workflow described in the [operator guide](../README.md). The contracts are provisional. The sequence below records the proposed scope and acceptance tests.
 
 ## Brief review
 
@@ -95,7 +95,7 @@ Each item is a proposed reviewable change. Start with 1.1. After the contract te
 
 ### 2. v0.1.0 · Recover the first refund
 
-1. **2.1 · Read bounded pages.** Build a narrow read-only adapter in `internal/provider` and a synthetic HTTP server with an injected clock. Test visibility before and after 09:00 UTC, explicit denial of day one, cursor progression and scope validation. Reject malformed pages as a unit.
+1. **2.1 · Read bounded pages.** Build a read-only adapter in `internal/provider` with an injected clock for the synthetic snapshot. Test visibility before and after 09:00 UTC, explicit denial of day one, cursor progression and scope validation. Reject malformed pages as a unit.
 2. **2.2 · Add durable state.** Introduce PostgreSQL migrations, distinct migration and application roles, scoped observations and revisions, runs, checkpoints and committed page records. Enforce isolation on reads and writes. Add a required PostgreSQL service test to the existing `Verify Alnico` job. Fail when the database is unavailable. Test rollback and uniqueness using the application role.
 3. **2.3 · Wire preview.** Connect CLI inputs, store reads and the planner. Compare database contents before and after success and failure. Run preview with read-only database permissions. Test a modified plan file and drift in inventory, query, checkpoint and the second page.
 4. **2.4 · Apply and resume.** Implement the transaction protocol and recover from process termination on either side of commit. Add a repeatable local demo with a seeded checkpoint. Keep interruption hooks test-only.
