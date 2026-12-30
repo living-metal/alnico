@@ -45,7 +45,7 @@ func (e Evidence) portableRefunds() []portable {
 		// Generic readers may ignore Alnico extensions. Never rely on
 		// an extension to distinguish an unresolved refund from a debit.
 		eligible := o.Status == "succeeded" || (o.Scope.Provider == "synthetic" && o.Status == "")
-		if o.Conflict || !eligible {
+		if o.Conflict || o.RevisionState != "" || !eligible {
 			continue
 		}
 		refs := []reference{{"provider.sale", o.SaleID}}

@@ -30,6 +30,32 @@ type Manifest struct {
 	Files     map[string]string   `json:"sha256"`
 }
 
+// Use only the verified page prefix. The first decision for a revision
+// preserves its ordering evidence even if the same scan repeats it.
+func (p Plan) committedRevisions(count int) (ids, revisions []string, state map[[2]string]string) {
+	state = map[[2]string]string{}
+	for _, page := range p.Pages[:count] {
+		for _, d := range page.Actions {
+			for _, rev := range append([]string{d.Revision}, d.Conflicting...) {
+				key := [2]string{d.ID, rev}
+				if _, ok := state[key]; ok {
+					continue
+				}
+				switch {
+				case rev == d.Revision && d.Relation == "stale":
+					state[key] = "stale"
+				case rev == d.Revision && p.Version != planVersion && d.Write == "repeat":
+					state[key] = "unverified"
+				default:
+					state[key] = ""
+				}
+				ids, revisions = append(ids, d.ID), append(revisions, rev)
+			}
+		}
+	}
+	return ids, revisions, state
+}
+
 // Export follows the exact revisions referenced by this run's committed pages.
 // Later overlapping scans cannot change the evidence of an earlier run.
 func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
@@ -52,20 +78,7 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 		} else {
 			out.Report = p.report(count)
 		}
-		// progress has matched these pages to the committed ones. Look up their
-		// exact revisions, including conflicts, instead of scanning history.
-		var ids, revisions []string
-		seen := map[[2]string]bool{}
-		for _, page := range p.Pages[:count] {
-			for _, d := range page.Actions {
-				for _, rev := range append([]string{d.Revision}, d.Conflicting...) {
-					if key := [2]string{d.ID, rev}; !seen[key] {
-						seen[key] = true
-						ids, revisions = append(ids, d.ID), append(revisions, rev)
-					}
-				}
-			}
-		}
+		ids, revisions, state := p.committedRevisions(count)
 		// LIMIT keeps one unique-index lookup per revision at any export size.
 		rows, err := tx.Query(ctx, `select o.payload
 			from unnest($1::text[], $2::text[]) w(record_id, revision)
@@ -82,6 +95,7 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 		for _, id := range out.Report.Conflicts {
 			conflicts[id] = true
 		}
+		latest := map[string]int64{}
 		for rows.Next() {
 			var o Observation
 			if err := rows.Scan(&o); err != nil {
@@ -91,7 +105,19 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 				return errors.New("invalid stored observation")
 			}
 			o.Conflict = conflicts[o.Record.ID]
+			if o.ProviderRevision > 0 && !o.Conflict {
+				o.RevisionState = state[[2]string{o.Record.ID, o.Revision}]
+				latest[o.Record.ID] = max(latest[o.Record.ID], o.ProviderRevision)
+			}
 			out.Observations = append(out.Observations, o)
+		}
+		// An earlier page can be superseded by a later committed page.
+		// Keep the comparison local to this run so future scans cannot change it.
+		for i := range out.Observations {
+			o := &out.Observations[i]
+			if o.ProviderRevision < latest[o.Record.ID] {
+				o.RevisionState = "stale"
+			}
 		}
 		return rows.Err()
 	})

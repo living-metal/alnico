@@ -98,13 +98,14 @@ func (p Plan) report(n int) Report {
 type Observation struct {
 	Version string `json:"schema_version"`
 	provider.Refund
-	ID       string           `json:"observation_id"`
-	Channel  string           `json:"channel"`
-	EventID  *string          `json:"provider_event_id"`
-	Observed contract.Instant `json:"observed_at"`
-	Revision string           `json:"revision"`
-	Action   string           `json:"action"`
-	Conflict bool             `json:"conflict,omitempty"` // Set on export for every revision in this run's conflict set.
+	ID            string           `json:"observation_id"`
+	Channel       string           `json:"channel"`
+	EventID       *string          `json:"provider_event_id"`
+	Observed      contract.Instant `json:"observed_at"`
+	Revision      string           `json:"revision"`
+	Action        string           `json:"action"`
+	RevisionState string           `json:"revision_state,omitempty"`
+	Conflict      bool             `json:"conflict,omitempty"` // Set on export for every revision in this run's conflict set.
 }
 
 // The plan ID is the run ID, known to the caller even if the first response

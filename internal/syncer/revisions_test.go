@@ -173,3 +173,95 @@ func TestOffsetIndependentRevisions(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderedRefundDebits(t *testing.T) {
+	for _, scenario := range []string{"late", "superseded", "same page", "next page", "both succeeded"} {
+		t.Run(scenario, func(t *testing.T) {
+			e, q, src := setup(t)
+			ctx := t.Context()
+			src.Now = func() time.Time { return q.End.Time }
+			older, newer := src.Records[0], src.Records[0]
+			older.ProviderRevision, older.Status = 1, "succeeded"
+			newer.ProviderRevision, newer.Status = 2, "failed"
+			switch scenario {
+			case "late":
+				src.Records = []provider.Refund{newer}
+				scan(ctx, t, e, q)
+				src.Records = []provider.Refund{older}
+			case "superseded":
+				src.Records = []provider.Refund{older}
+				initial, first := scan(ctx, t, e, q)
+				src.Records = []provider.Refund{newer}
+				scan(ctx, t, e, q)
+				historical, err := e.Export(ctx, initial.ID)
+				if err != nil || len(first.portableRefunds()) != 1 || !reflect.DeepEqual(first, historical) {
+					t.Fatal("later run rewrote earlier evidence", err)
+				}
+				src.Records = []provider.Refund{older}
+			default:
+				if scenario == "next page" {
+					src.Limit = 1
+				}
+				if scenario == "both succeeded" {
+					newer.Status = "succeeded"
+				}
+				src.Records = []provider.Refund{older, newer}
+			}
+			for range 2 {
+				_, out := scan(ctx, t, e, q)
+				if out.Report.Partial() || len(out.Observations) != len(src.Records) {
+					t.Fatal(out)
+				}
+				for _, o := range out.Observations {
+					if (o.RevisionState == "stale") != (o.ProviderRevision == 1) {
+						t.Fatal("unexpected revision state", o)
+					}
+				}
+				rows := out.portableRefunds()
+				if newer.Status == "succeeded" {
+					if len(rows) != 1 || rows[0].Extensions["alnico"].Revision != newer.RevisionKey() {
+						t.Fatal(rows)
+					}
+				} else if len(rows) != 0 {
+					t.Fatal("outdated refund exported as a debit", rows)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyOrderedRepeat(t *testing.T) {
+	e, q, src := setup(t)
+	ctx := t.Context()
+	src.Records[0].ProviderRevision = 2
+	src.Records[0].Status = "failed"
+	scan(ctx, t, e, q)
+	src.Records[0].ProviderRevision = 1
+	src.Records[0].Status = "succeeded"
+	scan(ctx, t, e, q)
+	for _, version := range []string{"plan/1", "plan/2"} {
+		p, err := e.Preview(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &p.Pages[0].Actions[0]
+		if d.Write != "repeat" || d.Relation != "stale" {
+			t.Fatal(d)
+		}
+		// Old plans didn't record whether an ordered repeat was stale.
+		p.Version = version
+		d.Relation = ""
+		p.Pages[0].Digest = p.Pages[0].digest("")
+		p.Digest = p.digest()
+		if _, err = e.Apply(ctx, p, p.Digest, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = e.Apply(ctx, p, "", p.ID); err != nil {
+			t.Fatal(err)
+		}
+		out, err := e.Export(ctx, p.ID)
+		if err != nil || len(out.Observations) != 1 || out.Observations[0].RevisionState != "unverified" || len(out.portableRefunds()) != 0 {
+			t.Fatal(err, out)
+		}
+	}
+}

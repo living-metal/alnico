@@ -21,7 +21,8 @@ import (
 const MaxPlan = 4 << 20
 const (
 	planLegacy  = "plan/1" // Repeats the scope, kind and source on every webhook.
-	planVersion = "plan/2"
+	planCompact = "plan/2" // Compact receipts, no ordering evidence for repeats.
+	planVersion = "plan/3" // Also binds stale repeats to the approved page.
 )
 const profile = "synthetic-refunds/1"
 
@@ -110,7 +111,7 @@ func (e Engine) fingerprint() string {
 func (p Plan) digest() string { p.Digest = ""; return contract.Digest(p) }
 
 func (e Engine) Check(p Plan, approved string) error {
-	if p.ID == "" || (p.Version != planVersion && p.Version != planLegacy) || p.Connector != connector(p.Query) || len(p.Pages) == 0 || p.Checkpoint < 0 ||
+	if p.ID == "" || (p.Version != planVersion && p.Version != planCompact && p.Version != planLegacy) || p.Connector != connector(p.Query) || len(p.Pages) == 0 || p.Checkpoint < 0 ||
 		p.Query.Scope != e.DB.Scope || p.Query.Validate() != nil || p.Inventory != e.fingerprint() ||
 		approved == "" || approved != p.Digest || approved != p.digest() {
 		return ErrStale
@@ -122,7 +123,11 @@ func summarize(version string, page provider.Page, idx recovery.Index, inv *inve
 	s := Summary{VisibilityPending: page.VisibilityPending, From: page.From, AsOf: page.AsOf, Actions: []recovery.Decision{}}
 	seen := map[string]bool{}
 	for _, r := range page.Records {
-		s.Actions = append(s.Actions, idx.Decide(inv, r.Record, r.RevisionKey(), r.ProviderRevision))
+		d := idx.Decide(inv, r.Record, r.RevisionKey(), r.ProviderRevision)
+		if version != planVersion && d.Write == "repeat" {
+			d.Relation = "" // Preserve the page digest of a previously approved plan.
+		}
+		s.Actions = append(s.Actions, d)
 		seen[r.ID] = true
 	}
 	rows := inv.Webhooks(seen)
