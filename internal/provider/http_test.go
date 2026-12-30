@@ -26,6 +26,7 @@ func TestHTTPBudget(t *testing.T) {
 		{"over budget", 429, "60", 1},
 		{"invalid retry delay", 429, "later", 1},
 		{"future date", 503, time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), 1},
+		{"past date", 503, time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 3},
 		{"timeout", 0, "", 3},
 		{"oversize", 200, "", 1},
 		{"gone is not proof of cursor expiry", 410, "", 1},
