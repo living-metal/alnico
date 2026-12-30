@@ -15,7 +15,9 @@ class PolicyTest(unittest.TestCase):
         for ref_type in ("branch", "tag"):
             self.assertEqual(release.policy("workflow_dispatch", ref_type, "v1.0.0"), ("snapshot", "full"))
         self.assertEqual(release.policy("pull_request", "branch", "main"), ("snapshot", "subset"))
+        self.assertEqual(release.policy("push", "branch", "main"), ("snapshot", "full"))
         self.assertEqual(release.policy("push", "branch", "epic/v1.0.0-rc.1"), ("snapshot", "full"))
+        self.assertEqual(release.policy("push", "branch", "epic/other"), ("snapshot", "subset"))
         for tag in ("snapshot", "v1", "1.0.0", "v1.0.0-rc.0", "v1.0.0-rc.01", "v1.0.0-rc1",
                     "v01.2.3", "v1.0.0-alpha", "v1.0.0-rc.1+test", "v1.0.0\n"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):

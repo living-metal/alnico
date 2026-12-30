@@ -15,13 +15,82 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
-    name: Verify Alnico
+  policy:
+    name: Select Policy
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
     outputs:
       kind: ${{ steps.policy.outputs.kind }}
-      manifest: ${{ steps.package.outputs.manifest }}
+      mode: ${{ steps.policy.outputs.mode }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select evidence and publication policy
+        id: policy
+        run: python3 -B scripts/release.py policy >> "$GITHUB_OUTPUT"
+
+  lint:
+    name: Formatting & Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Check modules, formatting and Go lint
+        run: mise exec -- make lint
+      - name: Build binary and check version output
+        run: |
+          mise exec -- make build
+          test "$(bin/alnico version)" = "alnico dev ($(git rev-parse HEAD))"
+
+  automation:
+    name: Automation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Lint workflows, shell scripts, tool locks and Python helpers
+        run: mise exec -- make automation
+
+  unit:
+    name: Unit & Race Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Run unit tests with race detector
+        run: mise exec -- make test-race
+
+  postgres:
+    name: PostgreSQL Integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -41,55 +110,315 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Bootstrap isolated synthetic database
+        env:
+          PGPASSWORD: local_ci
+        run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql -f db/002_cursor_expiry.sql
+      - name: Run PostgreSQL integration and race tests
+        run: mise exec -- make test-race
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local_ci
+          POSTGRES_DB: alnico
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d alnico"
+          --health-interval=3s --health-timeout=3s --health-retries=15
+    env:
+      ALNICO_REQUIRE_DB: "1"
+      ALNICO_TEST_DATABASE_URL: postgres://alnico_app:alnico_ci@127.0.0.1:5432/alnico?sslmode=disable
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Bootstrap isolated synthetic database
+        env:
+          PGPASSWORD: local_ci
+        run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql -f db/002_cursor_expiry.sql
+      - name: Collect statement coverage and generate HTML report
+        run: mise exec -- make coverage
+      - name: Retain coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ github.sha }}
+          path: dist/coverage/
+          if-no-files-found: error
+          retention-days: 14
+
+  security:
+    name: Vulnerabilities & Secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           fetch-depth: 0
           persist-credentials: false
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           version: '2026.12.21'
           install_args: --locked
-      - name: Select evidence and publication policy
-        id: policy
-        run: python3 -B scripts/release.py policy >> "$GITHUB_OUTPUT"
-      - name: Bootstrap isolated synthetic database
-        env:
-          PGPASSWORD: local_ci
-        run: psql -h 127.0.0.1 -U postgres -d alnico -v ON_ERROR_STOP=1 -v app_password=alnico_ci -f db/001_recovery.sql -f db/002_cursor_expiry.sql
-      - run: mise exec -- make ci
+      - name: Scan Go dependencies for known vulnerabilities
+        run: mise exec -- govulncheck ./...
+      - name: Scan git history for committed secrets
+        run: mise exec -- gitleaks git --redact
+
+  dependency-review:
+    name: Dependency Review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Review dependency vulnerabilities and licenses
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          license-check: true
+          show-patched-versions: true
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    if: github.event_name == 'pull_request' || github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: manual
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked Go toolchain
+        if: matrix.language == 'go'
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - name: Build Go packages for CodeQL
+        if: matrix.language == 'go'
+        run: go build ./...
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  fuzz:
+    name: Fuzz Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Run fuzz seed corpora with race detector
+        run: mise exec -- go test -race -count=1 -run='^Fuzz' ./...
+      - name: Run short mutation fuzzing across all targets
+        run: mise exec -- ./scripts/fuzz.sh 5s
+
+  recovery:
+    name: Recovery
+    needs: policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
       - name: Reproduce Payout 17 on a fresh database
         run: mise exec -- make demo
       - name: Exercise six interruption points
-        if: steps.policy.outputs.mode == 'subset'
+        if: needs.policy.outputs.mode == 'subset'
         run: mise exec -- make restart-subset
       - name: Verify all 200 interruptions and compatibility on this commit
-        if: steps.policy.outputs.mode == 'full'
+        if: needs.policy.outputs.mode == 'full'
         run: mise exec -- make candidate
       - name: Retain full evidence including partial results on failure
-        if: always() && steps.policy.outputs.mode == 'full'
+        if: always() && needs.policy.outputs.mode == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: recovery-${{ github.sha }}
           path: dist/evidence/
           if-no-files-found: error
           retention-days: 30
-      - name: Rehearse packaging
-        if: steps.policy.outputs.kind == 'snapshot'
+
+  archive:
+    name: Archive Verification
+    needs: [policy, recovery]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      manifest: ${{ steps.package.outputs.manifest }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: '2026.12.21'
+          install_args: --locked
+      - name: Download commit-bound recovery evidence
+        if: needs.policy.outputs.kind == 'rc' || needs.policy.outputs.kind == 'stable'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: recovery-${{ github.sha }}
+          path: dist/evidence
+      - name: Rehearse snapshot packaging
+        if: needs.policy.outputs.kind == 'snapshot'
         run: mise exec -- make snapshot
       - name: Package a verified tag from main
         id: package
-        if: steps.policy.outputs.kind == 'rc' || steps.policy.outputs.kind == 'stable'
+        if: needs.policy.outputs.kind == 'rc' || needs.policy.outputs.kind == 'stable'
         run: |
           git merge-base --is-ancestor HEAD origin/main
           mise exec -- ./scripts/package.sh "$GITHUB_REF_NAME"
           echo "manifest=$(sha256sum "dist/$GITHUB_REF_NAME/checksums.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Install the Linux archive and recover Payout 17
-        run: ./scripts/demo.sh dist/*/alnico_*_linux_amd64.tar.gz
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Verify snapshot archives, binary metadata and Payout 17 installation
+        if: needs.policy.outputs.kind == 'snapshot'
+        run: mise exec -- ./scripts/verify-archive.sh dist/snapshot snapshot "$(git rev-parse HEAD)"
+      - name: Verify release archives, binary metadata and Payout 17 installation
+        if: needs.policy.outputs.kind == 'rc' || needs.policy.outputs.kind == 'stable'
+        run: mise exec -- ./scripts/verify-archive.sh "dist/$GITHUB_REF_NAME" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+      - name: Upload packaged archives
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alnico
           path: dist/
           if-no-files-found: error
           retention-days: 7
+
+  verify:
+    name: Verify Alnico
+    if: always()
+    needs:
+      - policy
+      - lint
+      - automation
+      - unit
+      - postgres
+      - coverage
+      - security
+      - dependency-review
+      - codeql
+      - fuzz
+      - recovery
+      - archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      kind: ${{ needs.policy.outputs.kind }}
+      manifest: ${{ needs.archive.outputs.manifest }}
+    permissions: {}
+    steps:
+      - name: Enforce all mandatory job results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          RES_POLICY: ${{ needs.policy.result }}
+          RES_LINT: ${{ needs.lint.result }}
+          RES_AUTOMATION: ${{ needs.automation.result }}
+          RES_UNIT: ${{ needs.unit.result }}
+          RES_POSTGRES: ${{ needs.postgres.result }}
+          RES_COVERAGE: ${{ needs.coverage.result }}
+          RES_SECURITY: ${{ needs.security.result }}
+          RES_DEP_REVIEW: ${{ needs.dependency-review.result }}
+          RES_CODEQL: ${{ needs.codeql.result }}
+          RES_FUZZ: ${{ needs.fuzz.result }}
+          RES_RECOVERY: ${{ needs.recovery.result }}
+          RES_ARCHIVE: ${{ needs.archive.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          check() {
+            local name=$1 got=$2 want=$3
+            printf '%-22s %s (expected %s)\n' "$name" "$got" "$want"
+            if [[ $got != "$want" ]]; then
+              failed=1
+            fi
+          }
+          check "policy" "$RES_POLICY" "success"
+          check "lint" "$RES_LINT" "success"
+          check "automation" "$RES_AUTOMATION" "success"
+          check "unit" "$RES_UNIT" "success"
+          check "postgres" "$RES_POSTGRES" "success"
+          check "coverage" "$RES_COVERAGE" "success"
+          check "security" "$RES_SECURITY" "success"
+          check "fuzz" "$RES_FUZZ" "success"
+          check "recovery" "$RES_RECOVERY" "success"
+          check "archive" "$RES_ARCHIVE" "success"
+
+          if [[ $EVENT_NAME == "pull_request" ]]; then
+            check "dependency-review" "$RES_DEP_REVIEW" "success"
+          else
+            check "dependency-review" "$RES_DEP_REVIEW" "skipped"
+          fi
+
+          if [[ $EVENT_NAME == "pull_request" || $REF_TYPE == "branch" ]]; then
+            check "codeql" "$RES_CODEQL" "success"
+          else
+            check "codeql" "$RES_CODEQL" "skipped"
+          fi
+
+          if [[ $failed -ne 0 ]]; then
+            echo "One or more mandatory verification checks failed, were cancelled or unexpectedly skipped." >&2
+            exit 1
+          fi
 
   release:
     name: Draft GitHub release

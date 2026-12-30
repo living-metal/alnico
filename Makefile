@@ -1,7 +1,8 @@
 PLATFORMS := macos-arm64,macos-x64,linux-x64,linux-arm64
 COMMIT := $(shell git rev-parse HEAD)
+FUZZTIME := 5s
 
-.PHONY: build tools tools-lock fmt lint test test-race automation ci snapshot
+.PHONY: build tools tools-lock fmt lint test test-race coverage fuzz automation ci snapshot verify-snapshot demo restart-subset candidate
 
 build:
 	go build -trimpath -ldflags "-X main.commit=$(COMMIT)" -o bin/alnico ./cmd/alnico
@@ -27,6 +28,14 @@ test:
 test-race:
 	go test -race -count=1 -cover ./...
 
+coverage:
+	mkdir -p dist/coverage
+	go test -count=1 -covermode=atomic -coverprofile=dist/coverage/coverage.out ./...
+	python3 -B scripts/coverage.py dist/coverage/coverage.out dist/coverage/summary.md
+
+fuzz:
+	./scripts/fuzz.sh $(FUZZTIME)
+
 automation:
 	mise lock --check --platform $(PLATFORMS)
 	actionlint
@@ -41,11 +50,12 @@ ci: lint test-race build automation
 snapshot:
 	./scripts/package.sh snapshot
 
-.PHONY: demo
+verify-snapshot: snapshot
+	./scripts/verify-archive.sh dist/snapshot snapshot "$(COMMIT)"
+
 demo: build
 	./scripts/demo.sh
 
-.PHONY: restart-subset candidate
 restart-subset:
 	python3 -B scripts/restart.py subset
 
