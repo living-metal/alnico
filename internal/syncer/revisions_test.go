@@ -107,8 +107,8 @@ func TestRevisionOrderAndConflictHistory(t *testing.T) {
 			t.Fatal("conflicted refund exported as a debit")
 		}
 		for _, o := range conflict.Observations {
-			if !o.Conflict {
-				t.Fatal("unmarked revision", o)
+			if !o.Conflict || o.RevisionState != "" {
+				t.Fatal("invalid conflict metadata", o)
 			}
 		}
 		e = newClient(t, e)

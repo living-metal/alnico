@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 // This transport never delegates to a network client.
 type stripeFixture struct {
+	account  string
 	calls    int
 	lastRead time.Time
 	status   string
@@ -29,7 +31,7 @@ type stripeFixture struct {
 
 func (s *stripeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.calls++
-	body := `{"object":"account","id":"acct_demo"}`
+	body := `{"object":"account","id":"` + s.account + `"}`
 	if r.URL.Path != "/v1/account" {
 		if r.URL.Path != "/v1/refunds" || r.Method != "GET" {
 			return nil, errUsage
@@ -75,7 +77,7 @@ func setupStripe(t *testing.T) (contract.Request, *stripeFixture) {
 	q.Scope.Tenant = rand.Text()
 	scope, _ := json.Marshal(q.Scope)
 	t.Setenv("ALNICO_SCOPE", string(scope))
-	transport := &stripeFixture{status: "pending"}
+	transport := &stripeFixture{account: q.Scope.Account, status: "pending"}
 	original := http.DefaultTransport
 	http.DefaultTransport = transport
 	t.Cleanup(func() { http.DefaultTransport = original })
@@ -94,10 +96,25 @@ func stripePartial(t *testing.T) func(...string) []byte {
 	}
 }
 
+func TestStripeAccountMismatch(t *testing.T) {
+	q, transport := setupStripe(t)
+	transport.account = "acct_other"
+	dir := t.TempDir()
+	b, _ := json.Marshal(q)
+	if err := os.WriteFile(dir+"/request", b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var diag bytes.Buffer
+	code := run([]string{"sync", "--stripe-test", "--preview", "--request", dir + "/request", "--plan-out", dir + "/plan"}, io.Discard, &diag)
+	if code != 2 || !strings.Contains(diag.String(), "unexpected Stripe account") || transport.calls != 1 || !transport.lastRead.IsZero() {
+		t.Fatal(code, diag.String(), transport.calls, transport.lastRead)
+	}
+}
+
 func TestStripeCreationWindow(t *testing.T) {
 	q, transport := setupStripe(t)
 	partial := stripePartial(t)
-	scan := func(req contract.Request) []syncer.Observation {
+	scan := func(req contract.Request, wantNext string) []syncer.Observation {
 		t.Helper()
 		dir := t.TempDir()
 		root, err := os.OpenRoot(dir)
@@ -115,6 +132,10 @@ func TestStripeCreationWindow(t *testing.T) {
 			t.Fatal(string(preview))
 		}
 		applied := partial("sync", "--stripe-test", "--apply", dir+"/plan", "--expect-digest", plan.Digest)
+		var report syncer.Report
+		if json.Unmarshal(applied, &report) != nil || !report.Complete || report.Next != wantNext {
+			t.Fatal(string(applied))
+		}
 		applyRead := transport.lastRead
 		resumed := partial("sync", "--stripe-test", "--resume", plan.ID, "--plan", dir+"/plan")
 		exported := partial("export", "--run", plan.ID, "--out", dir+"/out")
@@ -144,17 +165,17 @@ func TestStripeCreationWindow(t *testing.T) {
 		}
 		return obs
 	}
-	first := scan(q)
+	first := scan(q, "export and review unknown coverage")
 	if len(first) != 1 || first[0].Status != "pending" || first[0].EventID != nil || first[0].Channel != "provider_api" {
 		t.Fatal(first)
 	}
 	transport.status = "succeeded"
 	narrow := q
 	narrow.Start.Time = narrow.Start.AddDate(0, 0, 1)
-	if got := scan(narrow); len(got) != 0 {
+	if got := scan(narrow, "export and review unknown coverage"); len(got) != 0 {
 		t.Fatal(got)
 	}
-	wider := scan(q)
+	wider := scan(q, "review conflicts, then export")
 	if len(wider) != 2 || wider[0].Status == wider[1].Status || wider[0].Action == wider[1].Action || !wider[0].Conflict || !wider[1].Conflict {
 		t.Fatal(wider)
 	}
@@ -260,6 +281,16 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 	}
 	if assigned != 1 {
 		t.Fatal(evidence.Links)
+	}
+}
+
+func TestStripeRejectsSyntheticFlags(t *testing.T) {
+	t.Setenv("ALNICO_SCOPE", "")
+	for _, flag := range []string{"--provider-dir", "--as-of", "--deny-until"} {
+		args := []string{"--stripe-test", flag, "2026-03-04T00:00:00Z"}
+		if err := syncCommand(t.Context(), args, io.Discard); !errors.Is(err, errUsage) {
+			t.Fatal(flag, err)
+		}
 	}
 }
 

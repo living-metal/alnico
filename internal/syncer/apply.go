@@ -87,9 +87,15 @@ func (p Plan) report(n int) Report {
 	}
 	if r.Complete {
 		r.Unconfirmed = p.Unconfirmed
-		r.Next = "export"
-		if r.Partial() {
+		switch {
+		case p.Connector == provider.StripeProfile && len(r.Conflicts) > 0:
+			r.Next = "review conflicts, then export"
+		case p.Connector == provider.StripeProfile:
+			r.Next = "export and review unknown coverage"
+		case r.Partial():
 			r.Next = "review conflicts and rescan uncovered intervals"
+		default:
+			r.Next = "export"
 		}
 	}
 	return r

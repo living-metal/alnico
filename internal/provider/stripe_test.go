@@ -54,7 +54,8 @@ func TestStripeContract(t *testing.T) {
 		{"invalid", "private", 200, false},
 		{"too large", strings.Repeat(" ", 1<<20) + `{"object":"account","id":"acct_demo"}`, 200, false},
 		{"redirect", "private", 302, false},
-		{"denied", "private", 403, false},
+		{"unauthorized", "private", 401, false},
+		{"forbidden", "private", 403, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -70,6 +71,9 @@ func TestStripeContract(t *testing.T) {
 			_, err := newStripe(t.Context(), stripeScope(), testSecret, tr)
 			if calls != 1 || (err == nil) != tc.valid || err != nil && (strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), testSecret)) {
 				t.Fatal(calls, err)
+			}
+			if (tc.code == 401 || tc.code == 403) && !strings.Contains(err.Error(), "check credentials and read permissions") {
+				t.Fatal(err)
 			}
 		})
 	}
