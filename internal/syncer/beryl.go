@@ -42,6 +42,12 @@ type portable struct {
 func (e Evidence) portableRefunds() []portable {
 	rows := make([]portable, 0, len(e.Observations))
 	for _, o := range e.Observations {
+		// Generic readers may ignore Alnico extensions. Never rely on
+		// an extension to distinguish an unresolved refund from a debit.
+		eligible := o.Status == "succeeded" || (o.Scope.Provider == "synthetic" && o.Status == "")
+		if o.Conflict || !eligible {
+			continue
+		}
 		refs := []reference{{"provider.sale", o.SaleID}}
 		if o.BalanceTransaction != "" {
 			refs = append(refs, reference{"provider.balance_transaction", o.BalanceTransaction})

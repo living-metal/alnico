@@ -104,6 +104,7 @@ type Observation struct {
 	Observed contract.Instant `json:"observed_at"`
 	Revision string           `json:"revision"`
 	Action   string           `json:"action"`
+	Conflict bool             `json:"conflict,omitempty"` // Set on export for every revision in this run's conflict set.
 }
 
 // The plan ID is the run ID, known to the caller even if the first response

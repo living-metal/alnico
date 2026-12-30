@@ -103,6 +103,14 @@ func TestRevisionOrderAndConflictHistory(t *testing.T) {
 		if p.Pages[0].Actions[0].Relation != wantRelation || len(conflict.Report.Conflicts) != 1 || len(conflict.Observations) != count || !conflict.Report.Partial() {
 			t.Fatal(p, conflict)
 		}
+		if len(conflict.portableRefunds()) != 0 {
+			t.Fatal("conflicted refund exported as a debit")
+		}
+		for _, o := range conflict.Observations {
+			if !o.Conflict {
+				t.Fatal("unmarked revision", o)
+			}
+		}
 		e = newClient(t, e)
 		for _, r := range []provider.Refund{src.Records[0], original} {
 			src.Records[0] = r

@@ -138,7 +138,7 @@ func TestStripeCreationWindow(t *testing.T) {
 		t.Fatal(got)
 	}
 	wider := scan(q)
-	if len(wider) != 2 || wider[0].Status == wider[1].Status || wider[0].Action == wider[1].Action {
+	if len(wider) != 2 || wider[0].Status == wider[1].Status || wider[0].Action == wider[1].Action || !wider[0].Conflict || !wider[1].Conflict {
 		t.Fatal(wider)
 	}
 }
@@ -196,8 +196,12 @@ func TestStripeResumeAndPayoutExport(t *testing.T) {
 		t.Fatal("export changed the recovery report")
 	}
 	b, err := root.ReadFile("out/beryl.json")
-	var observations []json.RawMessage
-	if err != nil || json.Unmarshal(b, &observations) != nil || len(observations) != report.Imports {
+	var observations []struct {
+		Source struct {
+			ID string `json:"record_id"`
+		} `json:"source"`
+	}
+	if err != nil || json.Unmarshal(b, &observations) != nil || len(observations) != 2 || observations[0].Source.ID != "re_a" || observations[1].Source.ID != "re_z" {
 		t.Fatal(err, string(b))
 	}
 	b, err = root.ReadFile("out/payouts.json")

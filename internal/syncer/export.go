@@ -78,6 +78,10 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 			return err
 		}
 		defer rows.Close()
+		conflicts := make(map[string]bool, len(out.Report.Conflicts))
+		for _, id := range out.Report.Conflicts {
+			conflicts[id] = true
+		}
 		for rows.Next() {
 			var o Observation
 			if err := rows.Scan(&o); err != nil {
@@ -86,6 +90,7 @@ func (e Engine) Export(ctx context.Context, id string) (Evidence, error) {
 			if o.Scope != e.DB.Scope || (o.RevisionKey() != o.Revision && contract.Digest(o.Refund) != o.Revision) {
 				return errors.New("invalid stored observation")
 			}
+			o.Conflict = conflicts[o.Record.ID]
 			out.Observations = append(out.Observations, o)
 		}
 		return rows.Err()

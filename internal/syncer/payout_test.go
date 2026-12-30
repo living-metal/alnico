@@ -49,6 +49,8 @@ func TestScopedPayoutReport(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, from, to string }{
 		{"same amount", "txn_a,re_a", "txn_b,re_b"}, {"transaction only", "re_a", ""}, {"other refund", "re_a", "re_b"},
+		{"reversal after", "po_demo,txn_sale", "po_other,txn_return,re_a,refund_failure,usd,1.75\npo_demo,txn_sale"},
+		{"reversal before", "po_demo,txn_a", "po_other,txn_return,re_a,adjustment,usd,1.75\npo_demo,txn_a"},
 		{"ambiguous", "po_demo,txn_sale", "po_other,txn_b,re_a,refund,usd,-1.75\npo_demo,txn_sale"},
 		{"duplicate transaction", "txn_sale", "txn_a"}, {"manual", "", ""}, {"no payout", "po_demo", ""}, {"currency", "usd", "eur"}, {"amount", "-1.75", "-1.74"}, {"wrong transaction", "txn_a", "txn_b"},
 	} {
@@ -63,6 +65,9 @@ func TestScopedPayoutReport(t *testing.T) {
 			header, _ := json.Marshal(src)
 			if err := e.AttachPayouts(header, data); err != nil {
 				t.Fatal(err)
+			}
+			if e.Payouts.Links[0].Ambiguous != (tc.name == "ambiguous" || strings.HasPrefix(tc.name, "reversal")) {
+				t.Fatal(e.Payouts.Links)
 			}
 			if e.Payouts.Links[0].Status != "unknown" || e.Payouts.Links[0].PayoutID != "" || !reflect.DeepEqual(e.Observations, []Observation{obs}) {
 				t.Fatal(e)

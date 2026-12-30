@@ -33,6 +33,7 @@ type Membership struct {
 	PayoutID      string `json:"payout_id,omitempty"`
 	Transaction   string `json:"balance_transaction_id,omitempty"`
 	Row           int    `json:"csv_row,omitempty"`
+	Ambiguous     bool   `json:"ambiguous_source,omitempty"`
 }
 type PayoutEvidence struct {
 	Source ReportSource `json:"source"`
@@ -57,9 +58,19 @@ func (e *Evidence) AttachPayouts(meta, data []byte) error {
 	type item struct {
 		payout, txn, currency, gross string
 		row                          int
+		category                     string
+		count                        int
 	}
 	byRefund := map[string]item{}
 	transactions := map[string]int{}
+	// A report can cover many unrelated sales. Index only this run's IDs.
+	for _, o := range e.Observations {
+		if o.Scope != src.Scope {
+			return errors.New("observation scope mismatch")
+		}
+		byRefund[o.Record.ID] = item{}
+		transactions[o.BalanceTransaction] = 0
+	}
 	for n := 2; ; n++ {
 		row, err := r.Read()
 		if errors.Is(err, io.EOF) {
@@ -68,26 +79,22 @@ func (e *Evidence) AttachPayouts(meta, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("invalid payout report row %d", n)
 		}
-		transactions[row[1]]++
-		if row[3] != "refund" || row[2] == "" {
-			continue
+		if _, ok := transactions[row[1]]; ok {
+			transactions[row[1]]++
 		}
-		if _, seen := byRefund[row[2]]; seen {
-			byRefund[row[2]] = item{} // No unique source row, even if amounts agree.
-			continue
+		// Count every category so a reversal cannot hide behind a refund.
+		if prev, ok := byRefund[row[2]]; ok {
+			byRefund[row[2]] = item{payout: row[0], txn: row[1], category: row[3], currency: row[4], gross: row[5], row: n, count: prev.count + 1}
 		}
-		byRefund[row[2]] = item{row[0], row[1], row[4], row[5], n}
 	}
 	evidence := PayoutEvidence{Source: src, Links: []Membership{}}
 	for _, o := range e.Observations {
-		if o.Scope != src.Scope {
-			return errors.New("observation scope mismatch")
-		}
 		link := Membership{ObservationID: o.ID, RefundID: o.Record.ID, Status: "unknown"}
 		m := byRefund[o.Record.ID]
+		link.Ambiguous = m.count > 1
 		// The source ID and automatic payout ID establish the link. Check
 		// the transaction and exact USD amount only as consistency conditions.
-		if src.PayoutType == "automatic" && m.row != 0 && payoutID.MatchString(m.payout) &&
+		if src.PayoutType == "automatic" && m.count == 1 && m.category == "refund" && payoutID.MatchString(m.payout) &&
 			m.txn != "" && m.txn == o.BalanceTransaction && transactions[m.txn] == 1 &&
 			m.currency == "usd" && o.Currency == "USD" && o.Amount != nil && m.gross == fmt.Sprintf("-%d.%02d", *o.Amount/100, *o.Amount%100) {
 			link.Status, link.PayoutID, link.Transaction, link.Row = "assigned", m.payout, m.txn, m.row

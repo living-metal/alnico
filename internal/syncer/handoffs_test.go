@@ -231,3 +231,26 @@ func checkSettlement(t *testing.T, r portable, scope contract.Scope) {
 		t.Fatal(providerTotal, ledgerTotal, deposit, after)
 	}
 }
+
+func TestBerylRefundStatus(t *testing.T) {
+	for _, status := range []string{"pending", "failed", "requires_action", "canceled", "", "succeeded"} {
+		var o Observation
+		o.Scope.Provider = "stripe"
+		o.Status = status
+		rows := (Evidence{Observations: []Observation{o}}).portableRefunds()
+		if (len(rows) == 1) != (status == "succeeded") {
+			t.Fatal(status, rows)
+		}
+	}
+}
+
+func TestBerylUnorderedFailure(t *testing.T) {
+	e, q, src := setup(t)
+	src.Records[0].Status = "succeeded"
+	_, first := scan(t.Context(), t, e, q)
+	src.Records[0].Status = "failed"
+	_, changed := scan(t.Context(), t, e, q)
+	if len(first.portableRefunds()) != 1 || len(changed.Observations) != 2 || len(changed.portableRefunds()) != 0 {
+		t.Fatal(first, changed)
+	}
+}
