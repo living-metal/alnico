@@ -1,7 +1,9 @@
 package syncer
 
 import (
+	"bytes"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"strconv"
 	"testing"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/provider"
 	"github.com/living-metal/alnico/internal/store"
 )
@@ -48,4 +51,23 @@ func TestInterruptPage(t *testing.T) {
 		}
 	})
 	t.Fatal("missed interruption", err)
+}
+
+// Compile against the historic types, not a reconstruction of their schema.
+func TestReadRehearsalExport(t *testing.T) {
+	if os.Getenv("ALNICO_TEST_READER") == "" {
+		t.Skip("used by the compatibility rehearsal")
+	}
+	for name, target := range map[string]any{
+		"manifest.json": &Manifest{}, "report.json": &Report{}, "observations.json": &[]Observation{},
+	} {
+		data, err := fs.ReadFile(os.DirFS("."), name)
+		if err != nil || contract.Decode(data, target) != nil {
+			t.Fatalf("cannot decode %s", name)
+		}
+		roundTrip, err := json.Marshal(target)
+		if err != nil || !bytes.Equal(data, append(roundTrip, '\n')) {
+			t.Fatalf("cannot round-trip %s", name)
+		}
+	}
 }

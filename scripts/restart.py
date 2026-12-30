@@ -54,8 +54,18 @@ def generate(folder, count=PAGES * SIZE):
     return expected
 
 
-def run(*cmd, cwd=ROOT, data=None, env=None, code=0):
+def check_public(data):
+    for marker in (b"local_matrix", b"rk_test_rehearsal", b"page-100", b"postgres://"):
+        require(marker not in data, "credential or cursor leaked in operator output")
+
+
+def run(*cmd, cwd=ROOT, data=None, env=None, code=0, diagnostic=None):
     result = subprocess.run(cmd, cwd=cwd, env=env, input=data, capture_output=True, timeout=180)
+    if env is not None:
+        check_public(result.stdout)
+        check_public(result.stderr)
+    if diagnostic is not None:
+        require(diagnostic in result.stderr, "unexpected diagnostic")
     if result.returncode != code:
         raise RuntimeError(f"{Path(cmd[0]).name}: expected exit {code}, got {result.returncode}: "
                            + result.stderr.decode(errors="replace")[:500])
@@ -73,7 +83,7 @@ class Cluster:
                    data=sql.encode()).decode().strip()
 
     def env(self, db):
-        return dict(os.environ, ALNICO_SCOPE=encode(QUERY["scope"]).decode(),
+        return dict(os.environ, ALNICO_STRIPE_TEST_KEY="rk_test_rehearsal", ALNICO_SCOPE=encode(QUERY["scope"]).decode(),
                     ALNICO_DATABASE_URL=f"postgres://alnico_app:local_matrix@127.0.0.1:{self.port}/{db}?sslmode=disable")
 
 
