@@ -8,7 +8,7 @@ commit=$(python3 -B scripts/release.py package "$version" "$stage")
 out="dist/$version"
 mkdir -p "$out"
 # Ship only tracked setup files. Never package local operator snapshots.
-git archive "$commit" -- db testdata/payout-17 testdata/stripe docs/support.md docs/upgrade.md | tar -xf - -C "$stage"
+git archive "$commit" -- db testdata/payout-17 testdata/stripe docs/reference.md docs/support.md docs/upgrade.md | tar -xf - -C "$stage"
 source_dir=.
 if [[ $version == snapshot ]]; then
   cp README.md LICENSE "$stage/"
@@ -21,7 +21,7 @@ for os in linux darwin; do
     CGO_ENABLED=0 GOOS=$os GOARCH=$arch go -C "$source_dir" build -trimpath \
       -ldflags "-s -w -X main.version=$version -X main.commit=$commit" \
       -o "$stage/alnico" ./cmd/alnico
-    tar -czf "$out/alnico_${version}_${os}_${arch}.tar.gz" -C "$stage" alnico README.md LICENSE db testdata docs/support.md docs/upgrade.md
+    tar -czf "$out/alnico_${version}_${os}_${arch}.tar.gz" -C "$stage" alnico README.md LICENSE db testdata docs/reference.md docs/support.md docs/upgrade.md
   done
 done
 

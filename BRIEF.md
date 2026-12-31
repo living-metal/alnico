@@ -15,7 +15,7 @@ Living Metal · P1 · Flagship · Go, PostgreSQL and read-only provider adapters
 
 After a webhook outage, an engineer needs to know which provider records are absent from the local inventory, which can be recovered and which periods remain uncertain. Alnico previews the differences and imports provider observations in resumable pages. A repeat read of the same refund revision leaves one stored API observation.
 
-**Status.** The development CLI supports synthetic USD refund preview, apply, resume and export with PostgreSQL. External connectors and broader failure testing remain planned. See the [implementation plan](docs/implementation.md) for the order of work and release tests.
+**Status.** The CLI supports synthetic USD refund preview, apply, resume and export with PostgreSQL. The Stripe test-mode reader, payout links and Beryl export are experimental. See the [v1 reference](docs/reference.md) for supported contracts and the [implementation plan](docs/implementation.md) for the remaining release work.
 
 ## Goals and non-goals
 

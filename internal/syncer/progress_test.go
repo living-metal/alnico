@@ -16,6 +16,7 @@ import (
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/provider"
+	"github.com/living-metal/alnico/internal/store"
 )
 
 // Intercept the first message of the COMMIT reply after TLS decoding.
@@ -34,8 +35,11 @@ func (r *interruptedReader) Read(b []byte) (int, error) {
 }
 
 func TestUnknownCommit(t *testing.T) {
-	for _, point := range []string{"before", "lost reply"} {
-		t.Run(point, func(t *testing.T) {
+	// Exit 5 tells operators to repeat the interrupted command, so repeating
+	// either one must recover the run.
+	for _, name := range []string{"before/resume", "before/apply", "lost reply/resume", "lost reply/apply"} {
+		t.Run(name, func(t *testing.T) {
+			point, retry, _ := strings.Cut(name, "/")
 			ctx := t.Context()
 			e, q, src := setup(t)
 			src.Limit = 1
@@ -77,7 +81,11 @@ func TestUnknownCommit(t *testing.T) {
 				calls++
 				return src.Read(ctx, q, cursor)
 			}
-			resumed, err := e.Apply(ctx, p, "", p.ID)
+			approved, id := "", p.ID
+			if retry == "apply" {
+				approved, id = p.Digest, ""
+			}
+			resumed, err := e.Apply(ctx, p, approved, id)
 			if err != nil || !resumed.Complete || calls != 3-want || resumed.Imports != 2 || resumed.Repeats != 1 || resumed.Checkpoint != 17 {
 				t.Fatal(resumed, calls, err)
 			}
@@ -189,7 +197,7 @@ func TestExpiredCursorRequiresNewPreview(t *testing.T) {
 	if err != nil || !r.Complete || r.Imports != 1 || r.Repeats != 1 || r.Coverage[len(r.Coverage)-1].Status != "unknown" {
 		t.Fatal(r, err)
 	}
-	if err = e.expire(ctx, next.ID, r.Pages-1); !errors.Is(err, ErrStale) {
+	if err = e.expire(ctx, next.ID, r.Pages-1); !errors.Is(err, store.ErrBusy) {
 		t.Fatal("expired a run that advanced", err)
 	}
 	if _, err = e.Apply(ctx, next, "", next.ID); err != nil {

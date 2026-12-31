@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/inventory"
@@ -19,10 +21,31 @@ import (
 	"github.com/living-metal/alnico/internal/syncer"
 )
 
-const usage = "Usage: alnico [help|version|sync|export]"
+const usage = `Usage: alnico [help|version|sync|export]
+Run alnico sync --help or alnico export --help for options.`
+
+const syncUsage = `Usage:
+  alnico sync SOURCE --preview --request FILE --plan-out FILE [--inventory FILE]
+  alnico sync SOURCE --apply PLAN --expect-digest DIGEST [--inventory FILE]
+  alnico sync SOURCE --resume RUN_ID --plan PLAN [--inventory FILE]
+
+SOURCE is one of:
+  --provider-dir DIR [--as-of TIME] [--deny-until TIME]
+  --stripe-test (experimental, reads ALNICO_STRIPE_TEST_KEY)
+
+Repeat the same source, clock and inventory options on apply and resume.
+--rescan-of RUN_ID is reserved for readers that report an expired cursor.
+Set ALNICO_DATABASE_URL and ALNICO_SCOPE. See docs/reference.md for formats and exit codes.`
+
+const exportUsage = `Usage:
+  alnico export --run RUN_ID --out DIR [--beryl] [--payout-report CSV]
+
+DIR must not exist. --beryl and --payout-report are experimental.
+Set ALNICO_DATABASE_URL and ALNICO_SCOPE. See docs/reference.md for formats and exit codes.`
 
 var errUsage = errors.New("invalid command or flags")
 var errPartial = errors.New("partial: inspect coverage and conflicts")
+var errDatabase = errors.New("database unavailable or timed out: repeat this command")
 
 const maxInventory = 64 << 20
 
@@ -46,10 +69,39 @@ func openDB(ctx context.Context, s contract.Scope) (store.DB, error) {
 	}
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		return store.DB{}, errors.New("database unavailable")
+		return store.DB{}, connectError(err)
 	}
 	return store.DB{Conn: conn, Scope: s}, nil
 }
+
+// Exhausted resources, shutdown, startup, canceled statements and lock
+// timeouts can clear on their own. PostgreSQL has rolled back in each case.
+func temporary(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "53") || strings.HasPrefix(pg.Code, "57") || pg.Code == "55P03")
+}
+
+// A malformed URL or a rejected role or database needs a fix, so do not
+// invite a retry. An unknown host looks the same as an outage.
+func connectError(err error) error {
+	var config *pgconn.ParseConfigError
+	var pg *pgconn.PgError
+	if errors.As(err, &config) || (errors.As(err, &pg) && !temporary(err)) {
+		return errors.New("database rejected the connection: check ALNICO_DATABASE_URL")
+	}
+	return errDatabase
+}
+
+// A dropped connection surfaces as a driver error that says nothing useful.
+// Keep any error that already tells the operator what to do.
+func closeDB(ctx context.Context, db store.DB, err error) error {
+	if err != nil && exitCode(err) == 2 && (db.Conn.IsClosed() || temporary(err)) {
+		err = errDatabase
+	}
+	_ = db.Conn.Close(ctx)
+	return err
+}
+
 func scopeFromEnv() (contract.Scope, error) {
 	var s contract.Scope
 	if contract.Decode([]byte(os.Getenv("ALNICO_SCOPE")), &s) != nil || s.Validate() != nil {
@@ -59,7 +111,11 @@ func scopeFromEnv() (contract.Scope, error) {
 }
 
 func parseFlags(flags *flag.FlagSet, args []string) error {
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
+	err := flags.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	if err != nil || flags.NArg() != 0 {
 		return errUsage
 	}
 	// An unset shell variable must not silently disable inventory or rescan checks.
@@ -75,7 +131,7 @@ func parseFlags(flags *flag.FlagSet, args []string) error {
 	return nil
 }
 
-func syncCommand(ctx context.Context, args []string, out io.Writer) error {
+func syncCommand(ctx context.Context, args []string, out io.Writer) (err error) {
 	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	apply := flags.String("apply", "", "")
@@ -168,7 +224,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Conn.Close(ctx) }()
+	defer func() { err = closeDB(ctx, db, err) }()
 	e := syncer.Engine{DB: db, Inventory: inv, Read: read}
 	if !*preview {
 		report, err := e.Apply(ctx, plan, *digest, *resume)
@@ -210,7 +266,7 @@ func syncCommand(ctx context.Context, args []string, out io.Writer) error {
 	return nil
 }
 
-func exportCommand(ctx context.Context, args []string, out io.Writer) error {
+func exportCommand(ctx context.Context, args []string, out io.Writer) (err error) {
 	flags := flag.NewFlagSet("export", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	id := flags.String("run", "", "")
@@ -231,7 +287,7 @@ func exportCommand(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Conn.Close(ctx) }()
+	defer func() { err = closeDB(ctx, db, err) }()
 	e := syncer.Engine{DB: db}
 	evidence, err := e.Export(ctx, *id)
 	if err != nil {

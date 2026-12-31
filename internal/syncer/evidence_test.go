@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"reflect"
 	"strings"
@@ -110,6 +111,27 @@ func TestLegacyPlanDigest(t *testing.T) {
 	hooks := p.report(1).Webhooks
 	if len(hooks) != 2 || hooks[0].EventID != "evt_018" || hooks[0].ObservationID != "receipt_018" || hooks[1].EventID != "evt_018b" || hooks[0].Scope != p.Query.Scope {
 		t.Fatal(hooks)
+	}
+}
+
+// Each file was saved by a build that wrote its version. A renamed or dropped
+// field would change the digest and strand every approved plan.
+func TestSavedPlanDigests(t *testing.T) {
+	for file, want := range map[string]string{
+		"plan-2.json": "newer",
+		"plan-3.json": "stale",
+	} {
+		b, err := fs.ReadFile(os.DirFS("testdata"), file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p Plan
+		if err = contract.Decode(b, &p); err != nil {
+			t.Fatal(file, err)
+		}
+		if p.Digest != p.digest() || p.Pages[0].digest("") != p.Pages[0].Digest || p.Pages[0].Actions[0].Relation != want {
+			t.Fatal(file, "saved plan no longer matches its approval")
+		}
 	}
 }
 

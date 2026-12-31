@@ -25,6 +25,8 @@ type DB struct {
 // each other. Allow many short retries before giving up.
 const maxRetries = 40
 
+var ErrBusy = errors.New("database busy or run in use: repeat this command")
+
 // Within retries only writes that PostgreSQL explicitly rolled back. The
 // callback may run again and must keep all effects inside the transaction.
 func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) error {
@@ -64,7 +66,7 @@ func (d DB) Within(ctx context.Context, readOnly bool, fn func(pgx.Tx) error) er
 			return err
 		}
 		if attempt == maxRetries {
-			return errors.New("database busy: retry with the same approval")
+			return ErrBusy
 		}
 		// Random waits keep competing writers from colliding in step again.
 		select {

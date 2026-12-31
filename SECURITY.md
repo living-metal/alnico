@@ -4,4 +4,4 @@ Use [private vulnerability reporting](https://github.com/living-metal/alnico/sec
 
 Include the commit or version, platform, expected behavior, observed impact and steps to reproduce with synthetic data. Never include credentials, real account data, raw provider responses or cursor values.
 
-Alnico is in development. There are no supported releases yet. Report issues against `main`, including scope leaks, unrequested writes, exposed credentials or incorrect claims of complete coverage.
+The latest v1 release receives security fixes. Until v1.0.0 is published, report issues against `main`. Include scope leaks, unrequested writes, exposed credentials or incorrect claims of complete coverage.

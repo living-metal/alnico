@@ -54,7 +54,7 @@ func TestHTTPBudget(t *testing.T) {
 			client := server.Client()
 			client.Timeout = 200 * time.Millisecond
 			_, err = getPage(req, client, 3*time.Second)
-			if tc.hint != "" && !errors.Is(err, errUnavailable) {
+			if tc.hint != "" && !errors.Is(err, ErrUnavailable) {
 				t.Fatal("lost provider error while handling Retry-After", err)
 			}
 			if err == nil || strings.Contains(err.Error(), "private-cursor") || calls.Load() != tc.calls || errors.Is(err, ErrCursor) {
@@ -77,7 +77,7 @@ func TestTruncatedPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, err := getPage(req, server.Client(), 3*time.Second)
-	if !errors.Is(err, errUnavailable) || len(body) != 0 || calls.Load() != 3 {
+	if !errors.Is(err, ErrUnavailable) || len(body) != 0 || calls.Load() != 3 {
 		t.Fatal(string(body), calls.Load(), err)
 	}
 }
