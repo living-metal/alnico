@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/living-metal/alnico/internal/provider"
 	"github.com/living-metal/alnico/internal/store"
 	"github.com/living-metal/alnico/internal/syncer"
@@ -127,9 +129,18 @@ func TestExitCodes(t *testing.T) {
 		{store.ErrBusy, 5},
 		{errDatabase, 5},
 		{fmt.Errorf("HTTP 503: %w", provider.ErrUnavailable), 5},
+		{connectError(&pgconn.PgError{Code: "53300"}), 5}, // Too many connections.
+		{connectError(&pgconn.PgError{Code: "57P03"}), 5}, // Starting up.
+		{connectError(&pgconn.PgError{Code: "28P01"}), 2}, // Wrong password.
+		{connectError(&pgconn.PgError{Code: "3D000"}), 2}, // Unknown database.
 	} {
 		if got := exitCode(tc.err); got != tc.code {
 			t.Errorf("%v: got exit %d, want %d", tc.err, got, tc.code)
+		}
+	}
+	for code, want := range map[string]bool{"57014": true, "55P03": true, "53200": true, "42P01": false, "23505": false} {
+		if got := temporary(fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: code})); got != want {
+			t.Errorf("%s: temporary = %v", code, got)
 		}
 	}
 }

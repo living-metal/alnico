@@ -16,6 +16,7 @@ import (
 
 	"github.com/living-metal/alnico/internal/contract"
 	"github.com/living-metal/alnico/internal/provider"
+	"github.com/living-metal/alnico/internal/store"
 )
 
 // Intercept the first message of the COMMIT reply after TLS decoding.
@@ -196,7 +197,7 @@ func TestExpiredCursorRequiresNewPreview(t *testing.T) {
 	if err != nil || !r.Complete || r.Imports != 1 || r.Repeats != 1 || r.Coverage[len(r.Coverage)-1].Status != "unknown" {
 		t.Fatal(r, err)
 	}
-	if err = e.expire(ctx, next.ID, r.Pages-1); !errors.Is(err, ErrStale) {
+	if err = e.expire(ctx, next.ID, r.Pages-1); !errors.Is(err, store.ErrBusy) {
 		t.Fatal("expired a run that advanced", err)
 	}
 	if _, err = e.Apply(ctx, next, "", next.ID); err != nil {

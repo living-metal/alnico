@@ -25,7 +25,7 @@ type DB struct {
 // each other. Allow many short retries before giving up.
 const maxRetries = 40
 
-var ErrBusy = errors.New("database busy: retry with the same approval")
+var ErrBusy = errors.New("database busy or run in use: repeat this command")
 
 // Within retries only writes that PostgreSQL explicitly rolled back. The
 // callback may run again and must keep all effects inside the transaction.

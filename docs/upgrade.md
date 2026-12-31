@@ -21,10 +21,10 @@ Start with the exit code. Then read the report on stdout, if there is one.
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
-| Exit 5 | The database or provider was unavailable, the database was busy or a commit reply was lost. | Repeat the same command. `commit_unknown` marks a lost reply. Alnico checks the stored pages first. |
-| The process was killed or the machine restarted | Committed pages are safe. The page in progress was rolled back. | Repeat the same command with the original plan and inventory. An interrupted export needs a new directory. |
-| Exit 4 and `next_step` names `--rescan-of` | The provider cursor expired. Committed pages remain. The old run can never finish. | Write a request covering the whole old window. Preview with `--rescan-of` and the old run ID. Review and apply the new plan. |
-| Exit 4 otherwise | The provider page, checkpoint, inventory or digest no longer matches the approval. | Check `committed_pages`. Preview again and review the new plan. Never reuse the old digest. |
+| Exit 5 | The database or provider was unavailable, the database was busy, another process is applying the same plan or a commit reply was lost. | Repeat the same command. Alnico checks the stored pages first. Until it finishes, treat the counts in the report as a minimum. |
+| The process was killed or the machine restarted | Committed pages are safe. The page in progress is stored in full or not at all. | Repeat the same command with the original plan and inventory. An interrupted preview needs a new `--plan-out` path. An interrupted export needs a new directory. |
+| Exit 4 | The provider data, checkpoint, inventory, clock, run ID or digest differs from the approval. | Check that you passed the reviewed inventory, `--as-of`, `--deny-until` and run ID. If you did, check `committed_pages`, preview again and review the new plan. Never reuse the old digest. |
+| Resume fails on the same page every time | The provider may no longer accept the saved position. Neither v1 reader can tell an expired cursor from another rejected request, so this exits 2. | Preview the whole window again as a new run. Refunds already stored count as repeats. Keep the old run as partial evidence. |
 | Exit 2 | The input, credentials or source need attention. | Fix the cause on stderr. An existing run stays resumable unless the provider page itself changed. |
 | Exit 3 with `traversal_complete` false | You exported an unfinished run. | Keep the export as partial evidence. Resume the run, then export to a new directory. |
 | Exit 3 with an `unknown` interval | The source could not prove that part of the window. | Do not treat it as empty. Preview the same window again once the source covers it. Stripe never proves coverage, so record the interval as unknown. |
@@ -36,7 +36,7 @@ Start with the exit code. Then read the report on stdout, if there is one.
 Alnico keeps both revisions and never picks one. V1 has no command to settle a conflict. Every later scan that reads the refund reports it again and exits 3, even if the provider returns to the original value.
 
 1. Export the run. Find the refund ID in `observations.json`. Each disputed revision has `conflict: true`.
-2. Compare `status`, `amount_minor`, `sale_id`, `occurred_at` and `observed_at` with the provider's own record.
+2. Compare `status`, `amount_minor`, `sale_id`, `balance_transaction_id`, `provider_revision` and `occurred_at` with the provider's own record. One differing field is enough for a conflict. `observed_at` shows when each was read.
 3. Record the decision, its owner and the evidence in the system that owns your review. Hematite is the planned home for this in Living Metal.
 4. Count the refund at most once. A Beryl export leaves disputed refunds out, so account for them separately.
 

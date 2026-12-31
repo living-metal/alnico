@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -260,7 +261,7 @@ func TestConcurrentStart(t *testing.T) {
 	for range 2 {
 		if err := <-done; err == nil {
 			success = true
-		} else if !errors.Is(err, ErrStale) {
+		} else if !errors.Is(err, store.ErrBusy) { // The same approval still holds.
 			t.Error(err)
 		}
 	}
@@ -271,6 +272,32 @@ func TestConcurrentStart(t *testing.T) {
 }
 
 // Independent tenants keep committing pages while readers preview and export.
+// A repeated command can start while the server still commits the page of a
+// killed one. The run moved on, but its approval has not changed.
+func TestRepeatedApprovalStaysValid(t *testing.T) {
+	a, q, src := setup(t)
+	ctx := t.Context()
+	p, err := a.Preview(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newClient(t, a)
+	b.Read = func(ctx context.Context, q contract.Request, cursor string) (provider.Page, error) {
+		if _, err := a.Apply(ctx, p, p.Digest, ""); err != nil {
+			t.Error(err)
+		}
+		return src.Read(ctx, q, cursor)
+	}
+	r, err := b.Apply(ctx, p, p.Digest, "")
+	if !errors.Is(err, store.ErrBusy) || r.ID != p.ID || r.Imports != 0 || !strings.Contains(r.Next, "repeat") {
+		t.Fatal(r, err)
+	}
+	r, err = b.Apply(ctx, p, p.Digest, "")
+	if err != nil || !r.Complete || r.Imports != 1 || r.Checkpoint != 15 {
+		t.Fatal(r, err)
+	}
+}
+
 func TestSustainedWritersAndReaders(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()

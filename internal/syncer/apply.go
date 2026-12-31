@@ -220,11 +220,18 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 		}
 		err = e.DB.Within(ctx, false, func(tx pgx.Tx) error {
 			var expired bool
-			if err := tx.QueryRow(ctx, "select cursor_expired from alnico.runs where id=$1 for update", p.ID).Scan(&expired); err != nil {
+			var stored int
+			if err := tx.QueryRow(ctx, `select cursor_expired,(select count(*) from alnico.pages where run_id=$1)
+ from alnico.runs where id=$1 for update`, p.ID).Scan(&expired, &stored); err != nil {
 				return err
 			}
 			if expired {
 				return provider.ErrCursor
+			}
+			// Another process applied this page under the same approval, such as
+			// a killed command whose commit finished late. Nothing is stale.
+			if stored != n {
+				return store.ErrBusy
 			}
 			idx, err := store.Index(ctx, tx, ids)
 			if err != nil {
@@ -275,6 +282,11 @@ func (e Engine) apply(ctx context.Context, p Plan, approved, resume string, hook
 			}
 			if errors.Is(err, ErrStale) {
 				return p.staleReport(n), err
+			}
+			if errors.Is(err, store.ErrBusy) {
+				r := p.report(n)
+				r.Next = err.Error()
+				return r, err
 			}
 			return p.report(n), err
 		}

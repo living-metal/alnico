@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/living-metal/alnico/internal/contract"
+	"github.com/living-metal/alnico/internal/store"
 )
 
 var ErrUncertain = errors.New("commit outcome unknown: reconnect and resume with the original plan to verify progress")
@@ -65,7 +66,7 @@ func (e Engine) expire(ctx context.Context, id string, n int) error {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
-			return ErrStale
+			return store.ErrBusy
 		}
 		return nil
 	})

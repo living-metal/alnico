@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/living-metal/alnico/internal/provider"
@@ -65,7 +66,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) {
-				err = errors.New("database transaction failed")
+				err = fmt.Errorf("database transaction failed (SQLSTATE %s)", pg.Code)
+			} else if errors.Is(err, pgx.ErrNoRows) {
+				err = errors.New("run not found in this scope")
 			}
 			_, _ = fmt.Fprintln(stderr, err)
 			return exitCode(err)

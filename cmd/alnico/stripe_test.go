@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -114,6 +115,36 @@ func TestStripeAccountMismatch(t *testing.T) {
 	}
 }
 
+func TestExportFailures(t *testing.T) {
+	setupStripe(t)
+	dir := t.TempDir()
+	export := func(want int, message string) {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code := run([]string{"export", "--run", "missing", "--out", dir + "/out"}, &out, &diag)
+		if code != want || out.Len() != 0 || !strings.Contains(diag.String(), message) {
+			t.Fatal(code, out.String(), diag.String())
+		}
+	}
+	export(2, "run not found in this scope")
+	dsn := os.Getenv("ALNICO_DATABASE_URL")
+	separator := "?"
+	if strings.Contains(dsn, "?") {
+		separator = "&"
+	}
+	t.Setenv("ALNICO_DATABASE_URL", dsn+separator+"statement_timeout=200")
+	// Export waits for every open serializable writer, so it must time out.
+	writer, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close(context.Background()) }()
+	if _, err = writer.Exec(t.Context(), "begin isolation level serializable; select 1"); err != nil {
+		t.Fatal(err)
+	}
+	export(5, "repeat this command")
+}
+
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -154,6 +185,7 @@ func TestRetryableFailures(t *testing.T) {
 			}
 			return transport.RoundTrip(r)
 		}},
+		{"missing migrations", withParam("dbname", "postgres"), "SQLSTATE", 2, transport.RoundTrip},
 		{"unknown database", withParam("dbname", "alnico_missing"), "check ALNICO_DATABASE_URL", 2, transport.RoundTrip},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

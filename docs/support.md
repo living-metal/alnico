@@ -7,7 +7,7 @@ The latest v1 release is supported. Supported features follow the promise in the
 | Boundary | Version and evidence | Limits |
 | --- | --- | --- |
 | Synthetic refunds | `synthetic-refunds/1`, Payout 17. The [demo](https://github.com/living-metal/alnico/blob/main/scripts/demo.sh) runs preview, apply, resume, overlap, a denied day and export from source and from an archive. | Synthetic USD only. |
-| Restart | [200 process interruptions](https://github.com/living-metal/alnico/blob/main/docs/ci-cd.md#rehearse-and-release) over 10,000 refunds and 100 pages, compared with independent expectations on every commit to `main`. | One interruption per run, synthetic data. |
+| Restart | [200 process interruptions](https://github.com/living-metal/alnico/blob/main/docs/ci-cd.md#rehearse-and-release) over 10,000 refunds and 100 pages, compared with independent expectations. CI runs it on pushes to `main` and requires it for a release. | One interruption per run, synthetic data. |
 | Upgrade and restore | [Compatibility rehearsal](upgrade.md#rehearsal-scope) from schema 001 with a paused run. | One previous client. No down migrations. |
 | Database | PostgreSQL 16 in CI, the demo and both rehearsals. | No other version tested. |
 | Platforms | Archives for Linux and macOS on amd64 and arm64. CI checks the metadata of all four and runs Linux amd64. | The other three are built. CI does not run them. |
